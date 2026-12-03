@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/utils/validators.dart';
 import '../../core/widgets/custom_text_field.dart';
 import '../../core/widgets/primary_button.dart';
+import '../../providers/auth_provider.dart';
 import 'login_screen.dart';
 
-/// Екран відновлення пароля (Reset Password) у точній відповідності до дизайну
+/// Екран відновлення пароля (Reset Password) через AuthProvider
 class ResetPasswordScreen extends StatefulWidget {
   const ResetPasswordScreen({super.key});
 
@@ -13,8 +16,10 @@ class ResetPasswordScreen extends StatefulWidget {
 }
 
 class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
-  final TextEditingController _emailController =
-      TextEditingController(text: 'alex.morgan@email.com');
+  final _formKey = GlobalKey<FormState>();
+  final TextEditingController _emailController = TextEditingController();
+
+  AutovalidateMode _autovalidateMode = AutovalidateMode.disabled;
   bool _isSuccessVisible = false;
 
   @override
@@ -23,14 +28,38 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
     super.dispose();
   }
 
-  void _onSendResetLink() {
-    setState(() {
-      _isSuccessVisible = true;
-    });
+  Future<void> _onSendResetLink() async {
+    if (!_formKey.currentState!.validate()) {
+      setState(() {
+        _autovalidateMode = AutovalidateMode.onUserInteraction;
+      });
+      return;
+    }
+
+    final email = _emailController.text.trim();
+    final auth = context.read<AuthProvider>();
+
+    final success = await auth.sendPasswordResetEmail(email: email);
+    if (!mounted) return;
+
+    if (success) {
+      setState(() {
+        _isSuccessVisible = true;
+      });
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(auth.errorMessage ?? 'Reset password error'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final isLoading = context.watch<AuthProvider>().isLoading;
+
     return Scaffold(
       backgroundColor: AppColors.background,
       body: SafeArea(
@@ -124,23 +153,31 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
               ),
               const SizedBox(height: 38),
 
-              // 5. Поле вводу Email
-              CustomTextField(
-                label: 'Email address',
-                controller: _emailController,
-                prefixIcon: Icons.mail_outline_rounded,
-                keyboardType: TextInputType.emailAddress,
+              // 5. Поле вводу Email з валідацією
+              Form(
+                key: _formKey,
+                autovalidateMode: _autovalidateMode,
+                child: CustomTextField(
+                  label: 'Email address',
+                  hintText: 'alex.morgan@email.com',
+                  controller: _emailController,
+                  prefixIcon: Icons.mail_outline_rounded,
+                  keyboardType: TextInputType.emailAddress,
+                  validator: Validators.validateEmail,
+                ),
               ),
               const SizedBox(height: 20),
 
               // 6. Кнопка "Send Reset Link"
               PrimaryButton(
                 text: 'Send Reset Link',
-                onPressed: _onSendResetLink,
+                icon: Icons.send_rounded,
+                isLoading: isLoading,
+                onPressed: isLoading ? null : _onSendResetLink,
               ),
               const SizedBox(height: 20),
 
-              // 7. Повідомлення про успішне відправлення (з'являється після натискання Send Reset Link)
+              // 7. Повідомлення про успішне відправлення
               if (_isSuccessVisible)
                 Container(
                   width: double.infinity,

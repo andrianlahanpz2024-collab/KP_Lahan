@@ -1,14 +1,19 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/utils/validators.dart';
 import '../../core/widgets/app_logo.dart';
 import '../../core/widgets/custom_text_field.dart';
 import '../../core/widgets/primary_button.dart';
 import '../../core/widgets/social_button.dart';
+import '../../providers/auth_provider.dart';
+import '../../providers/bike_diary_provider.dart';
+import '../../providers/garage_provider.dart';
+import '../../providers/profile_provider.dart';
 import 'register_screen.dart';
 import 'reset_password_screen.dart';
-import '../home/home_screen.dart';
 
-/// Екран авторизації (Sign In)
+/// Екран авторизації (Sign In) з керуванням станом через AuthProvider
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
@@ -17,11 +22,11 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  final TextEditingController _emailController =
-      TextEditingController(text: 'alex.morgan@email.com');
-  final TextEditingController _passwordController =
-      TextEditingController(text: 'mypassword123');
-  bool _rememberMe = true;
+  final _formKey = GlobalKey<FormState>();
+  final TextEditingController _emailController = TextEditingController();
+  final TextEditingController _passwordController = TextEditingController();
+
+  AutovalidateMode _autovalidateMode = AutovalidateMode.disabled;
 
   @override
   void dispose() {
@@ -30,16 +35,71 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
-  void _onSignIn() {
-    // перехід на домашній екран
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(builder: (context) => const HomeScreen()),
-    );
+  Future<void> _onSignIn() async {
+    if (!_formKey.currentState!.validate()) {
+      setState(() {
+        _autovalidateMode = AutovalidateMode.onUserInteraction;
+      });
+      return;
+    }
+
+    final email = _emailController.text.trim();
+    final password = _passwordController.text.trim();
+    final auth = context.read<AuthProvider>();
+    final profileProvider = context.read<ProfileProvider>();
+    final garageProvider = context.read<GarageProvider>();
+    final diaryProvider = context.read<BikeDiaryProvider>();
+
+    final success = await auth.signIn(email: email, password: password);
+    if (!mounted) return;
+
+    if (success) {
+      await profileProvider.loadProfile(fallbackEmail: email);
+      await garageProvider.loadGarageData();
+      await diaryProvider.loadAllData();
+      if (!mounted) return;
+      Navigator.pushReplacementNamed(context, '/home');
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: Colors.redAccent,
+          content: Text(auth.errorMessage ?? 'Authentication error'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _onGoogleSignIn() async {
+    final auth = context.read<AuthProvider>();
+    final profileProvider = context.read<ProfileProvider>();
+    final garageProvider = context.read<GarageProvider>();
+    final diaryProvider = context.read<BikeDiaryProvider>();
+
+    final success = await auth.signInWithGoogle();
+    if (!mounted) return;
+
+    if (success) {
+      await profileProvider.loadProfile();
+      await garageProvider.loadGarageData();
+      await diaryProvider.loadAllData();
+      if (!mounted) return;
+      Navigator.pushReplacementNamed(context, '/home');
+    } else if (auth.errorMessage != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: Colors.redAccent,
+          content: Text('Google sign-in error: ${auth.errorMessage}'),
+        ),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final auth = context.watch<AuthProvider>();
+    final rememberMe = auth.rememberMe;
+    final isLoading = auth.isLoading;
+
     return Scaffold(
       backgroundColor: AppColors.background,
       body: SafeArea(
@@ -75,19 +135,33 @@ class _LoginScreenState extends State<LoginScreen> {
               ),
               const SizedBox(height: 38),
 
-              // Поля вводу
-              CustomTextField(
-                label: 'Email',
-                controller: _emailController,
-                prefixIcon: Icons.mail_outline_rounded,
-                keyboardType: TextInputType.emailAddress,
-              ),
-              const SizedBox(height: 14),
-              CustomTextField(
-                label: 'Password',
-                controller: _passwordController,
-                prefixIcon: Icons.lock_outline_rounded,
-                isPassword: true,
+              // Форма входу з валідацією
+              Form(
+                key: _formKey,
+                autovalidateMode: _autovalidateMode,
+                child: Column(
+                  children: [
+                    // Поле "Email"
+                    CustomTextField(
+                      label: 'Email',
+                      hintText: 'alex.morgan@email.com',
+                      controller: _emailController,
+                      prefixIcon: Icons.mail_outline_rounded,
+                      keyboardType: TextInputType.emailAddress,
+                      validator: Validators.validateEmail,
+                    ),
+                    const SizedBox(height: 14),
+
+                    // Поле "Password"
+                    CustomTextField(
+                      label: 'Password',
+                      controller: _passwordController,
+                      prefixIcon: Icons.lock_outline_rounded,
+                      isPassword: true,
+                      validator: Validators.validateLoginPassword,
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(height: 14),
 
@@ -96,20 +170,16 @@ class _LoginScreenState extends State<LoginScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   GestureDetector(
-                    onTap: () {
-                      setState(() {
-                        _rememberMe = !_rememberMe;
-                      });
-                    },
+                    onTap: () => context.read<AuthProvider>().toggleRememberMe(),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
-                          _rememberMe
+                          rememberMe
                               ? Icons.check
                               : Icons.check_box_outline_blank_rounded,
                           size: 16,
-                          color: _rememberMe
+                          color: rememberMe
                               ? AppColors.textSecondary
                               : AppColors.textMuted,
                         ),
@@ -147,11 +217,12 @@ class _LoginScreenState extends State<LoginScreen> {
               ),
               const SizedBox(height: 22),
 
-              // Кнопка Sign In
+              // Кнопка Sign In з індикатором завантаження
               PrimaryButton(
                 text: 'Sign In',
                 icon: Icons.arrow_forward_rounded,
-                onPressed: _onSignIn,
+                isLoading: isLoading,
+                onPressed: isLoading ? null : _onSignIn,
               ),
               const SizedBox(height: 18),
 
@@ -186,7 +257,7 @@ class _LoginScreenState extends State<LoginScreen> {
               ),
               const SizedBox(height: 38),
 
-              // 7. Розділювач "or continue with"
+              // Розділювач "or continue with"
               const Row(
                 children: [
                   Expanded(
@@ -210,10 +281,10 @@ class _LoginScreenState extends State<LoginScreen> {
               ),
               const SizedBox(height: 28),
 
-              //Кнопка Sign in with Google
+              // Кнопка Sign in with Google
               SocialButton(
                 text: 'Sign in with Google',
-                onPressed: _onSignIn,
+                onPressed: isLoading ? null : _onGoogleSignIn,
               ),
               const SizedBox(height: 24),
             ],

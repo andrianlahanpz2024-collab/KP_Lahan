@@ -1,171 +1,398 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
-import '../settings/settings_screen.dart';
+import '../../core/widgets/app_bottom_nav.dart';
+import '../../core/widgets/option_picker_sheet.dart';
+import '../../models/bike_diary_models.dart';
+import '../../providers/bike_diary_provider.dart';
+import '../../providers/garage_provider.dart';
+import '../diary/trip_form_sheet.dart';
+import 'marker_form_sheet.dart';
+
+enum _MarkerVisibilityMode {
+  all,
+  markersOnly,
+  hidden,
+}
 
 /// Головний екран (Home / Map Screen)
-class HomeScreen extends StatelessWidget {
-  // Hardcoded-дані користувача
-  static const String _activeBike = 'Trek Marlin 7';
-
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
   @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  Timer? _trackingTimer;
+  bool _isTracking = false;
+  int _elapsedSeconds = 0;
+  bool _isPlacingMarker = false;
+  _MarkerVisibilityMode _markerVisibility = _MarkerVisibilityMode.all;
+
+  @override
+  void dispose() {
+    _trackingTimer?.cancel();
+    super.dispose();
+  }
+
+  String _formatDuration(int totalSeconds) {
+    final hours = totalSeconds ~/ 3600;
+    final minutes = (totalSeconds % 3600) ~/ 60;
+    final seconds = totalSeconds % 60;
+    final mm = minutes.toString().padLeft(2, '0');
+    final ss = seconds.toString().padLeft(2, '0');
+    if (hours > 0) {
+      final hh = hours.toString().padLeft(2, '0');
+      return '$hh:$mm:$ss';
+    }
+    return '$mm:$ss';
+  }
+
+  void _startTracking() {
+    _trackingTimer?.cancel();
+    setState(() {
+      _isTracking = true;
+      _elapsedSeconds = 0;
+    });
+    _trackingTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() {
+        _elapsedSeconds += 1;
+      });
+    });
+  }
+
+  Future<void> _stopTracking() async {
+    _trackingTimer?.cancel();
+    _trackingTimer = null;
+    final recordedSeconds = _elapsedSeconds;
+    setState(() {
+      _isTracking = false;
+      _elapsedSeconds = 0;
+    });
+
+    final durationMinutes = math.max(1, (recordedSeconds / 60).ceil());
+    final estimatedDistance = double.parse(
+      math.max(0.2, recordedSeconds * 0.006).toStringAsFixed(1),
+    );
+    final activeBikeName =
+        context.read<GarageProvider>().activeBike?.fullName ??
+        'Trek Marlin 7';
+
+    final savedTitle = await TripFormSheet.show(
+      context,
+      initialBikeName: activeBikeName,
+      initialLocation: 'Lake Union Loop, Seattle',
+      initialDurationMinutes: durationMinutes,
+      initialDistanceKm: estimatedDistance,
+      recordedDurationLabel: _formatDuration(recordedSeconds),
+      autofocusTitle: true,
+    );
+
+    if (savedTitle != null && savedTitle.isNotEmpty && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFF193822),
+          content: Text(
+            'Trip "$savedTitle" saved to Ride Diary',
+            style: const TextStyle(color: Colors.white),
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _pickMarkerVisibility() async {
+    final chosen = await showOptionPickerSheet<_MarkerVisibilityMode>(
+      context: context,
+      title: 'Marker Visibility',
+      selectedValue: _markerVisibility,
+      items: const [
+        OptionPickerItem<_MarkerVisibilityMode>(
+          value: _MarkerVisibilityMode.all,
+          label: 'Show All',
+          subtitle: 'Map markers, chips & Add Marker button',
+          icon: Icons.layers_rounded,
+        ),
+        OptionPickerItem<_MarkerVisibilityMode>(
+          value: _MarkerVisibilityMode.markersOnly,
+          label: 'Markers Only',
+          subtitle: 'Keep pins on map, hide chips & Add Marker',
+          icon: Icons.place_outlined,
+        ),
+        OptionPickerItem<_MarkerVisibilityMode>(
+          value: _MarkerVisibilityMode.hidden,
+          label: 'Hide All',
+          subtitle: 'Hide all markers and marker controls',
+          icon: Icons.layers_clear_outlined,
+        ),
+      ],
+    );
+
+    if (chosen != null && mounted) {
+      setState(() {
+        _markerVisibility = chosen;
+        if (chosen != _MarkerVisibilityMode.all) {
+          _isPlacingMarker = false;
+        }
+      });
+    }
+  }
+
+  Future<void> _onMapTapToPlace(
+    TapDownDetails details,
+    double width,
+    double height,
+  ) async {
+    if (!_isPlacingMarker || width <= 0 || height <= 0) return;
+
+    final x = (details.localPosition.dx / width).clamp(0.08, 0.92);
+    final y = (details.localPosition.dy / height).clamp(0.14, 0.62);
+    final dist =
+        (math.sqrt(math.pow(x - 0.48, 2) + math.pow(y - 0.305, 2)) * 4.5)
+            .clamp(0.1, 15.0);
+
+    setState(() {
+      _isPlacingMarker = false;
+    });
+
+    await MarkerFormSheet.show(
+      context,
+      initialX: x,
+      initialY: y,
+      initialDistanceKm: double.parse(dist.toStringAsFixed(1)),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final showPins = _markerVisibility != _MarkerVisibilityMode.hidden;
+    final showMarkerHud = _markerVisibility == _MarkerVisibilityMode.all;
+
     return Scaffold(
       backgroundColor: const Color(0xFF142017),
-      bottomNavigationBar: _buildBottomNav(context),
+      bottomNavigationBar: const AppBottomNav(currentIndex: 1),
       body: SizedBox.expand(
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            // Шар векторної темної мапи на чистому Flutter
-            const Positioned.fill(
-              child: CustomPaint(
-                painter: _MapBackgroundPainter(),
-              ),
-            ),
+        child: Consumer<BikeDiaryProvider>(
+          builder: (context, provider, _) {
+            final markers = provider.markers;
 
-            // Шар маркерів на мапі (закріплені на координатах доріг)
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final w = constraints.maxWidth;
-                final h = constraints.maxHeight;
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                // Шар мапи та інтерактивних маркерів
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final w = constraints.maxWidth;
+                    final h = constraints.maxHeight;
 
-                return Stack(
-                  children: [
-                    // Маркер: Майстерня (помаранчевий з ключем)
-                    Positioned(
-                      top: h * 0.23,
-                      right: w * 0.22,
-                      child: _buildMapMarker(
-                        icon: Icons.build_rounded,
-                        bgColor: const Color(0xFFFFA94D),
-                        iconColor: Colors.black,
-                      ),
-                    ),
-
-                    // Маркер: Водна станція (блакитний з краплею)
-                    Positioned(
-                      top: h * 0.30,
-                      left: w * 0.26,
-                      child: _buildMapMarker(
-                        icon: Icons.water_drop_rounded,
-                        bgColor: const Color(0xFF5AC8FA),
-                        iconColor: Colors.black,
-                      ),
-                    ),
-
-                    // Маркер: Поточна позиція користувача (біле кільце + зелена точка)
-                    Positioned(
-                      top: h * 0.305,
-                      left: w * 0.48,
-                      child: Container(
-                        width: 18,
-                        height: 18,
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          shape: BoxShape.circle,
-                          boxShadow: [
-                            BoxShadow(
-                              color: AppColors.primary.withValues(alpha: 0.6),
-                              blurRadius: 10,
-                              spreadRadius: 2,
-                            ),
-                          ],
-                        ),
-                        child: Center(
-                          child: Container(
-                            width: 10,
-                            height: 10,
-                            decoration: const BoxDecoration(
-                              color: AppColors.primary,
-                              shape: BoxShape.circle,
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Positioned.fill(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTapDown: _isPlacingMarker
+                                ? (details) => _onMapTapToPlace(details, w, h)
+                                : null,
+                            child: const CustomPaint(
+                              painter: _MapBackgroundPainter(),
                             ),
                           ),
                         ),
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
 
-            // Основний шар інтерфейсу користувача
-            SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14.0, vertical: 10.0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    //ВЕРХНІЙ РЯД: Ready to ride + круглі кнопки праворуч
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        _buildReadyToRideChip(),
-                        Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _buildCircularControl(
-                              icon: Icons.filter_center_focus_rounded,
+                        // Маркер: Поточна позиція користувача (біле кільце + зелена точка)
+                        Positioned(
+                          top: h * 0.305,
+                          left: w * 0.48,
+                          child: IgnorePointer(
+                            child: Container(
+                              width: 18,
+                              height: 18,
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                shape: BoxShape.circle,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color:
+                                        AppColors.primary.withValues(alpha: 0.6),
+                                    blurRadius: 10,
+                                    spreadRadius: 2,
+                                  ),
+                                ],
+                              ),
+                              child: Center(
+                                child: Container(
+                                  width: 10,
+                                  height: 10,
+                                  decoration: const BoxDecoration(
+                                    color: AppColors.primary,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                              ),
                             ),
-                            const SizedBox(height: 10),
-                            _buildCircularControl(
-                              icon: Icons.layers_rounded,
+                          ),
+                        ),
+
+                        // Користувацькі та стандартні маркери на мапі
+                        if (showPins)
+                          ...markers.map((marker) {
+                            final left =
+                                (marker.xFraction * w - 16).clamp(8.0, w - 40.0);
+                            final top =
+                                (marker.yFraction * h - 16).clamp(8.0, h - 40.0);
+                            return Positioned(
+                              left: left,
+                              top: top,
+                              child: IgnorePointer(
+                                ignoring: _isPlacingMarker,
+                                child: GestureDetector(
+                                  onTap: () => MarkerFormSheet.show(
+                                    context,
+                                    existingMarker: marker,
+                                  ),
+                                  child: _buildMapMarker(
+                                    icon: marker.type.icon,
+                                    bgColor: marker.type.color,
+                                    iconColor: Colors.black,
+                                  ),
+                                ),
+                              ),
+                            );
+                          }),
+                      ],
+                    );
+                  },
+                ),
+
+                // Основний шар інтерфейсу користувача
+                SafeArea(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14.0,
+                      vertical: 10.0,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // ВЕРХНІЙ РЯД: Ready to ride + круглі кнопки праворуч
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _buildReadyToRideChip(),
+                                if (_isPlacingMarker) ...[
+                                  const SizedBox(height: 8),
+                                  _buildPlacementBanner(),
+                                ],
+                              ],
+                            ),
+                            Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _buildCircularControl(
+                                  icon: Icons.filter_center_focus_rounded,
+                                ),
+                                const SizedBox(height: 10),
+                                _buildCircularControl(
+                                  icon: Icons.layers_rounded,
+                                  onTap: _pickMarkerVisibility,
+                                  borderColor: switch (_markerVisibility) {
+                                    _MarkerVisibilityMode.all =>
+                                      const Color(0xFF26382A),
+                                    _MarkerVisibilityMode.markersOnly =>
+                                      AppColors.primary,
+                                    _MarkerVisibilityMode.hidden =>
+                                      AppColors.textSecondary,
+                                  },
+                                  iconColor: switch (_markerVisibility) {
+                                    _MarkerVisibilityMode.all => Colors.white,
+                                    _MarkerVisibilityMode.markersOnly =>
+                                      AppColors.primary,
+                                    _MarkerVisibilityMode.hidden =>
+                                      AppColors.textSecondary,
+                                  },
+                                ),
+                              ],
                             ),
                           ],
                         ),
-                      ],
-                    ),
 
-                    // Відштовхує елементи вниз
-                    const Spacer(),
+                        // Відштовхує елементи вниз
+                        const Spacer(),
 
-                    // СЕРЕДНІЙ РЯД: Плашки відстаней ліворуч та Add Marker праворуч
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
+                        // СЕРЕДНІЙ РЯД: Плашки відстаней ліворуч та Add Marker праворуч
+                        if (showMarkerHud) ...[
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
-                              _buildDistanceChip(
-                                icon: Icons.water_drop_outlined,
-                                iconColor: const Color(0xFF5AC8FA),
-                                title: 'Water station • 0.8 km',
+                              Expanded(
+                                child: ConstrainedBox(
+                                  constraints:
+                                      const BoxConstraints(maxHeight: 112),
+                                  child: SingleChildScrollView(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        for (int i = 0;
+                                            i < markers.length;
+                                            i++) ...[
+                                          if (i > 0) const SizedBox(height: 6),
+                                          GestureDetector(
+                                            onTap: () => MarkerFormSheet.show(
+                                              context,
+                                              existingMarker: markers[i],
+                                            ),
+                                            child: _buildDistanceChip(
+                                              icon: markers[i].type.icon,
+                                              iconColor: markers[i].type.color,
+                                              title: markers[i].chipLabel,
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ),
                               ),
-                              const SizedBox(height: 6),
-                              _buildDistanceChip(
-                                icon: Icons.build_rounded,
-                                iconColor: const Color(0xFFFFA94D),
-                                title: 'Repair shop • 1.2 km',
-                              ),
+                              const SizedBox(width: 8),
+                              _buildAddMarkerButton(),
                             ],
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        _buildAddMarkerButton(),
+                          const SizedBox(height: 14),
+                        ],
+
+                        // КАРТКА ACTIVE BIKE
+                        _buildActiveBikeCard(context),
+
+                        if (_isTracking) ...[
+                          const SizedBox(height: 10),
+                          _buildLiveTrackingBanner(),
+                        ],
+
+                        const SizedBox(height: 12),
+
+                        // ГОЛОВНА КНОПКА START / STOP TRACKING
+                        _buildTrackingButton(),
+
+                        const SizedBox(height: 6),
                       ],
                     ),
-
-                    const SizedBox(height: 14),
-
-                    // КАРТКА ACTIVE BIKE
-                    _buildActiveBikeCard(),
-
-                    const SizedBox(height: 12),
-
-                    // ГОЛОВНА КНОПКА START TRACKING
-                    _buildStartTrackingButton(),
-
-                    const SizedBox(height: 6),
-                  ],
+                  ),
                 ),
-              ),
-            ),
-          ],
+              ],
+            );
+          },
         ),
       ),
     );
@@ -178,7 +405,7 @@ class HomeScreen extends StatelessWidget {
         color: const Color(0xFF142017),
         borderRadius: BorderRadius.circular(24),
         border: Border.all(
-          color: const Color(0xFF26382A),
+          color: _isTracking ? AppColors.primary : const Color(0xFF26382A),
           width: 1.0,
         ),
         boxShadow: const [
@@ -191,18 +418,28 @@ class HomeScreen extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Transform.rotate(
-            angle: -math.pi / 4,
-            child: const Icon(
-              Icons.navigation_rounded,
-              color: AppColors.primary,
-              size: 16,
+          if (_isTracking)
+            Container(
+              width: 9,
+              height: 9,
+              decoration: const BoxDecoration(
+                color: AppColors.primary,
+                shape: BoxShape.circle,
+              ),
+            )
+          else
+            Transform.rotate(
+              angle: -math.pi / 4,
+              child: const Icon(
+                Icons.navigation_rounded,
+                color: AppColors.primary,
+                size: 16,
+              ),
             ),
-          ),
           const SizedBox(width: 8),
-          const Text(
-            'Ready to ride',
-            style: TextStyle(
+          Text(
+            _isTracking ? 'Recording ride' : 'Ready to ride',
+            style: const TextStyle(
               color: Colors.white,
               fontSize: 13,
               fontWeight: FontWeight.w600,
@@ -213,32 +450,80 @@ class HomeScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildCircularControl({
-    required IconData icon,
-  }) {
+  Widget _buildPlacementBanner() {
     return Container(
-      width: 44,
-      height: 44,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: const Color(0xFF142017),
-        shape: BoxShape.circle,
-        border: Border.all(
-          color: const Color(0xFF26382A),
-          width: 1.0,
-        ),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x40000000),
-            blurRadius: 8,
-            offset: Offset(0, 3),
+        color: const Color(0xFF142D1B),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.primary, width: 1.0),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(
+            Icons.touch_app_rounded,
+            color: AppColors.primary,
+            size: 16,
+          ),
+          const SizedBox(width: 6),
+          const Text(
+            'Tap map to place marker',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(width: 8),
+          GestureDetector(
+            onTap: () => setState(() => _isPlacingMarker = false),
+            child: const Text(
+              'Cancel',
+              style: TextStyle(
+                color: AppColors.primary,
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
           ),
         ],
       ),
-      child: Center(
-        child: Icon(
-          icon,
-          color: Colors.white,
-          size: 20,
+    );
+  }
+
+  Widget _buildCircularControl({
+    required IconData icon,
+    VoidCallback? onTap,
+    Color borderColor = const Color(0xFF26382A),
+    Color iconColor = Colors.white,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 44,
+        height: 44,
+        decoration: BoxDecoration(
+          color: const Color(0xFF142017),
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: borderColor,
+            width: 1.0,
+          ),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x40000000),
+              blurRadius: 8,
+              offset: Offset(0, 3),
+            ),
+          ],
+        ),
+        child: Center(
+          child: Icon(
+            icon,
+            color: iconColor,
+            size: 20,
+          ),
         ),
       ),
     );
@@ -288,58 +573,180 @@ class HomeScreen extends StatelessWidget {
   }
 
   Widget _buildAddMarkerButton() {
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: 12,
-        vertical: 9,
-      ),
-      decoration: BoxDecoration(
-        color: const Color(0xFF142017),
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(
-          color: const Color(0xFF26382A),
-          width: 1.0,
+    return GestureDetector(
+      onTap: () {
+        setState(() {
+          _isPlacingMarker = !_isPlacingMarker;
+        });
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: 9,
         ),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x40000000),
-            blurRadius: 8,
-            offset: Offset(0, 3),
+        decoration: BoxDecoration(
+          color: _isPlacingMarker
+              ? const Color(0xFF142D1B)
+              : const Color(0xFF142017),
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(
+            color: _isPlacingMarker
+                ? AppColors.primary
+                : const Color(0xFF26382A),
+            width: 1.0,
           ),
-        ],
-      ),
-      child: const Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            Icons.add_location_alt_outlined,
-            color: AppColors.primary,
-            size: 16,
-          ),
-          SizedBox(width: 5),
-          Text(
-            'Add Marker',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 12,
-              fontWeight: FontWeight.bold,
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x40000000),
+              blurRadius: 8,
+              offset: Offset(0, 3),
             ),
-          ),
-        ],
+          ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              _isPlacingMarker
+                  ? Icons.close_rounded
+                  : Icons.add_location_alt_outlined,
+              color: AppColors.primary,
+              size: 16,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              _isPlacingMarker ? 'Cancel Place' : 'Add Marker',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _buildActiveBikeCard() {
+  Future<void> _pickActiveBike(BuildContext context) async {
+    final garage = context.read<GarageProvider>();
+    if (garage.bikes.isEmpty) return;
+
+    final selectedId = await showOptionPickerSheet<String>(
+      context: context,
+      title: 'Select Active Bike',
+      selectedValue: garage.activeBike?.id,
+      items: garage.bikes
+          .map(
+            (b) => OptionPickerItem<String>(
+              value: b.id,
+              label: b.fullName,
+              subtitle: '${b.typeLabel} · ${b.mileageKm.round()} km',
+              icon: Icons.directions_bike_rounded,
+            ),
+          )
+          .toList(),
+    );
+
+    if (selectedId != null && mounted) {
+      garage.setActiveBike(selectedId);
+    }
+  }
+
+  Widget _buildActiveBikeCard(BuildContext context) {
+    return GestureDetector(
+      onTap: () => _pickActiveBike(context),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: const Color(0xFF142017),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: const Color(0xFF26382A),
+            width: 1.0,
+          ),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x40000000),
+              blurRadius: 10,
+              offset: Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Мініатюра велосипеда
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: const Color(0xFF0F1712),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: const Color(0xFF243628),
+                  width: 1.0,
+                ),
+              ),
+              child: const Center(
+                child: Icon(
+                  Icons.directions_bike_rounded,
+                  color: Color(0xFF5AC8FA),
+                  size: 22,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'ACTIVE BIKE',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 0.8,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Consumer<GarageProvider>(
+                  builder: (context, garage, _) {
+                    final activeName =
+                        garage.activeBike?.fullName ?? 'Trek Marlin 7';
+                    return Text(
+                      activeName,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(width: 10),
+            const Icon(
+              Icons.keyboard_arrow_down_rounded,
+              color: AppColors.textSecondary,
+              size: 20,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLiveTrackingBanner() {
+    final distanceLabel = (_elapsedSeconds * 0.006).toStringAsFixed(1);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
         color: const Color(0xFF142017),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: const Color(0xFF26382A),
-          width: 1.0,
-        ),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.primary.withValues(alpha: 0.55)),
         boxShadow: const [
           BoxShadow(
             color: Color(0x40000000),
@@ -349,34 +756,47 @@ class HomeScreen extends StatelessWidget {
         ],
       ),
       child: Row(
-        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          // Мініатюра велосипеда
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: const Color(0xFF0F1712),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: const Color(0xFF243628),
-                width: 1.0,
-              ),
-            ),
-            child: const Center(
-              child: Icon(
-                Icons.directions_bike_rounded,
-                color: Color(0xFF5AC8FA),
-                size: 22,
-              ),
-            ),
-          ),
-          const SizedBox(width: 12),
-          const Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          Row(
             children: [
-              Text(
-                'ACTIVE BIKE',
+              const Icon(
+                Icons.timer_outlined,
+                color: AppColors.primary,
+                size: 20,
+              ),
+              const SizedBox(width: 10),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'ELAPSED TIME',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 0.8,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    _formatDuration(_elapsedSeconds),
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              const Text(
+                'EST. DISTANCE',
                 style: TextStyle(
                   fontSize: 10,
                   fontWeight: FontWeight.bold,
@@ -384,58 +804,56 @@ class HomeScreen extends StatelessWidget {
                   color: AppColors.textSecondary,
                 ),
               ),
-              SizedBox(height: 2),
+              const SizedBox(height: 2),
               Text(
-                _activeBike,
-                style: TextStyle(
-                  fontSize: 14,
+                '$distanceLabel km',
+                style: const TextStyle(
+                  fontSize: 16,
                   fontWeight: FontWeight.bold,
-                  color: Colors.white,
+                  color: AppColors.primary,
                 ),
               ),
             ],
-          ),
-          const SizedBox(width: 10),
-          const Icon(
-            Icons.keyboard_arrow_down_rounded,
-            color: AppColors.textSecondary,
-            size: 20,
           ),
         ],
       ),
     );
   }
 
-  Widget _buildStartTrackingButton() {
+  Widget _buildTrackingButton() {
+    final bgColor =
+        _isTracking ? const Color(0xFFE85A45) : AppColors.primary;
+    final fgColor = _isTracking ? Colors.white : Colors.black;
+    final icon = _isTracking
+        ? Icons.stop_circle_outlined
+        : Icons.play_circle_outline_rounded;
+    final label = _isTracking ? 'Stop Tracking' : 'Start Tracking';
+
     return SizedBox(
       width: double.infinity,
       height: 56,
       child: ElevatedButton(
-        onPressed: () {},
+        onPressed: _isTracking ? _stopTracking : _startTracking,
         style: ElevatedButton.styleFrom(
-          backgroundColor: AppColors.primary,
-          foregroundColor: Colors.black,
+          backgroundColor: bgColor,
+          foregroundColor: fgColor,
           elevation: 0,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(28),
           ),
         ),
-        child: const Row(
+        child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(
-              Icons.play_circle_outline_rounded,
-              color: Colors.black,
-              size: 24,
-            ),
-            SizedBox(width: 8),
+            Icon(icon, color: fgColor, size: 24),
+            const SizedBox(width: 8),
             Text(
-              'Start Tracking',
+              label,
               style: TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.bold,
                 letterSpacing: 0.2,
-                color: Colors.black,
+                color: fgColor,
               ),
             ),
           ],
@@ -469,80 +887,6 @@ class HomeScreen extends StatelessWidget {
           color: iconColor,
           size: 17,
         ),
-      ),
-    );
-  }
-
-  Widget _buildBottomNav(BuildContext context) {
-    return Container(
-      decoration: const BoxDecoration(
-        color: Color(0xFF101712),
-        border: Border(
-          top: BorderSide(
-            color: Color(0xFF1E2E22),
-            width: 1.0,
-          ),
-        ),
-      ),
-      padding: const EdgeInsets.symmetric(vertical: 8.0),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceAround,
-        children: [
-          _buildNavItem(context, 0, Icons.directions_bike_rounded, 'Garage'),
-          _buildNavItem(context, 1, Icons.location_on_rounded, 'Map'),
-          _buildNavItem(context, 2, Icons.menu_book_rounded, 'Diary'),
-          _buildNavItem(context, 3, Icons.settings_rounded, 'Settings'),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildNavItem(BuildContext context, int index, IconData icon, String label) {
-    // Тільки Map підсвічена як активна
-    final isSelected = index == 1;
-
-    return GestureDetector(
-      onTap: () {
-        if (index == 3) {
-          Navigator.push(
-            context,
-            MaterialPageRoute(builder: (context) => const SettingsScreen()),
-          );
-        }
-      },
-      behavior: HitTestBehavior.opaque,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (isSelected)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
-              decoration: BoxDecoration(
-                color: const Color(0xFF1C3623),
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Icon(
-                icon,
-                color: AppColors.primary,
-                size: 22,
-              ),
-            )
-          else
-            Icon(
-              icon,
-              color: AppColors.textSecondary,
-              size: 22,
-            ),
-          const SizedBox(height: 4),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-              color: isSelected ? AppColors.primary : AppColors.textSecondary,
-            ),
-          ),
-        ],
       ),
     );
   }
