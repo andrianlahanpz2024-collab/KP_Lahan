@@ -3,6 +3,8 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/option_picker_sheet.dart';
+import '../../core/widgets/sync_error_banner.dart';
+import '../../l10n/app_localizations.dart';
 import '../../models/bike_diary_models.dart';
 import '../../providers/garage_provider.dart';
 
@@ -87,14 +89,29 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
       _selectedComponent = widget.initialComponent ?? 'Chain';
       _selectedWorkType = _standardWorkTypes.first;
       _customWorkTypeController = TextEditingController();
-      _dateLabel = 'Oct 12, 2026';
+      _dateLabel = _formatDateLabel(DateTime.now());
       _resetCounter = true;
-      _costController = TextEditingController(text: r'$45.00');
-      _notesController = TextEditingController(
-        text:
-            'Chain deep-cleaned and lubricated. Drivetrain checked for smooth shifting.',
-      );
+      _costController = TextEditingController();
+      _notesController = TextEditingController();
     }
+  }
+
+  String _formatDateLabel(DateTime date) {
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    return '${months[date.month - 1]} ${date.day.toString().padLeft(2, '0')}, ${date.year}';
   }
 
   @override
@@ -145,9 +162,10 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
   }
 
   Future<void> _pickComponent() async {
+    final l10n = context.l10nRead;
     final chosen = await showOptionPickerSheet<String>(
       context: context,
-      title: 'Select Component',
+      title: l10n.tr('Select Component', 'Оберіть компонент'),
       items: _buildComponentOptions(),
       selectedValue: _selectedComponent,
     );
@@ -187,13 +205,16 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
     }
   }
 
-  void _onSave() {
+  Future<void> _onSave() async {
     final resolvedWorkType = _selectedWorkType == _otherWorkType
         ? _customWorkTypeController.text.trim()
         : _selectedWorkType;
     if (resolvedWorkType.isEmpty) {
       setState(() {
-        _customWorkTypeError = 'Please enter custom work type';
+        _customWorkTypeError = context.l10nRead.tr(
+          'Please enter custom work type',
+          'Введіть свій тип робіт',
+        );
       });
       _customWorkTypeFocusNode.requestFocus();
       return;
@@ -204,8 +225,9 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
     final cost = double.tryParse(cleanedCost) ?? 0.0;
 
     final provider = context.read<GarageProvider>();
+    bool ok = true;
     if (_isEditing) {
-      provider.updateServiceLog(
+      ok = await provider.updateServiceLog(
         entryId: widget.existingEntry!.id,
         componentShortName: _selectedComponent,
         workType: resolvedWorkType,
@@ -214,7 +236,7 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
         resetWearCounter: _resetCounter,
       );
     } else if (_bikeId.isNotEmpty) {
-      provider.addServiceLog(
+      ok = await provider.addServiceLog(
         bikeId: _bikeId,
         componentShortName: _selectedComponent,
         workType: resolvedWorkType,
@@ -224,11 +246,17 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
         dateLabel: _dateLabel,
       );
     }
-    _onGoBack();
+    if (!mounted) return;
+    if (ok) {
+      _onGoBack();
+    } else {
+      showMutationErrorSnackBar(context, provider.mutationError);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
@@ -254,10 +282,10 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _buildHeader(),
+                        _buildHeader(l10n),
                         const SizedBox(height: 18),
                         Text(
-                          'Service $_bikeName',
+                          l10n.tr('Service $_bikeName', 'ТО: $_bikeName'),
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 18,
@@ -265,19 +293,22 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
                           ),
                         ),
                         const SizedBox(height: 4),
-                        const Text(
-                          'Record work performed and keep component wear accurate.',
-                          style: TextStyle(
+                        Text(
+                          l10n.tr(
+                            'Record work performed and keep component wear accurate.',
+                            'Запишіть виконані роботи для точного обліку зносу.',
+                          ),
+                          style: const TextStyle(
                             color: AppColors.textSecondary,
                             fontSize: 12.5,
                           ),
                         ),
                         const SizedBox(height: 16),
-                        _buildComponentSelector(),
+                        _buildComponentSelector(l10n),
                         const SizedBox(height: 18),
-                        const Text(
-                          'WORK TYPE',
-                          style: TextStyle(
+                        Text(
+                          l10n.tr('WORK TYPE', 'ТИП РОБІТ'),
+                          style: const TextStyle(
                             color: AppColors.textSecondary,
                             fontSize: 11,
                             fontWeight: FontWeight.w500,
@@ -319,7 +350,7 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
                                   ),
                                 ),
                                 child: Text(
-                                  type,
+                                  l10n.workTypeLabel(type),
                                   style: TextStyle(
                                     color: isSelected
                                         ? AppColors.primary
@@ -336,20 +367,20 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
                         ),
                         if (_selectedWorkType == _otherWorkType) ...[
                           const SizedBox(height: 12),
-                          _buildCustomWorkTypeField(),
+                          _buildCustomWorkTypeField(l10n),
                         ],
                         const SizedBox(height: 16),
                         Row(
                           children: [
-                            Expanded(child: _buildDateCard()),
+                            Expanded(child: _buildDateCard(l10n)),
                             const SizedBox(width: 12),
-                            Expanded(child: _buildCostCard()),
+                            Expanded(child: _buildCostCard(l10n)),
                           ],
                         ),
                         const SizedBox(height: 16),
-                        _buildResetToggleCard(),
+                        _buildResetToggleCard(l10n),
                         const SizedBox(height: 16),
-                        _buildNotesField(),
+                        _buildNotesField(l10n),
                         const SizedBox(height: 14),
                         Container(
                           width: double.infinity,
@@ -376,8 +407,14 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
                               Expanded(
                                 child: Text(
                                   _resetCounter
-                                      ? 'This entry will be added to Service Log and the $_selectedComponent counter will restart.'
-                                      : 'This entry will be saved in Service Log.',
+                                      ? l10n.tr(
+                                          'This entry will be added to Service Log and the $_selectedComponent counter will restart.',
+                                          'Запис буде додано до журналу ТО, а лічильник "$_selectedComponent" обнулиться.',
+                                        )
+                                      : l10n.tr(
+                                          'This entry will be saved in Service Log.',
+                                          'Запис буде збережено у журналі обслуговування.',
+                                        ),
                                   style: const TextStyle(
                                     color: AppColors.textSecondary,
                                     fontSize: 12,
@@ -399,7 +436,9 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
                     width: double.infinity,
                     height: 54,
                     child: ElevatedButton.icon(
-                      onPressed: _onSave,
+                      onPressed: context.watch<GarageProvider>().isSaving
+                          ? null
+                          : _onSave,
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppColors.primary,
                         foregroundColor: Colors.black,
@@ -410,7 +449,15 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
                       ),
                       icon: const Icon(Icons.check_rounded, size: 20),
                       label: Text(
-                        _isEditing ? 'Update Service Entry' : 'Save & Reset Wear',
+                        _isEditing
+                            ? l10n.tr(
+                                'Update Service Entry',
+                                'Оновити запис ТО',
+                              )
+                            : l10n.tr(
+                                'Save & Reset Wear',
+                                'Зберегти та скинути знос',
+                              ),
                         style: const TextStyle(
                           fontSize: 15.5,
                           fontWeight: FontWeight.bold,
@@ -427,7 +474,7 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
     );
   }
 
-  Widget _buildHeader() {
+  Widget _buildHeader(AppLocalizations l10n) {
     return Row(
       children: [
         Material(
@@ -448,20 +495,24 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
           ),
         ),
         const SizedBox(width: 14),
-        Text(
-          _isEditing ? 'Edit Maintenance Entry' : 'New Maintenance Entry',
-          style: const TextStyle(
-            color: AppColors.textPrimary,
-            fontSize: 21,
-            fontWeight: FontWeight.bold,
-            letterSpacing: -0.3,
+        Expanded(
+          child: Text(
+            _isEditing
+                ? l10n.tr('Edit Maintenance Entry', 'Редагувати запис ТО')
+                : l10n.tr('New Maintenance Entry', 'Новий запис ТО'),
+            style: const TextStyle(
+              color: AppColors.textPrimary,
+              fontSize: 21,
+              fontWeight: FontWeight.bold,
+              letterSpacing: -0.3,
+            ),
           ),
         ),
       ],
     );
   }
 
-  Widget _buildComponentSelector() {
+  Widget _buildComponentSelector(AppLocalizations l10n) {
     return Material(
       color: const Color(0xFF141815),
       borderRadius: BorderRadius.circular(16),
@@ -480,9 +531,9 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      'SELECT COMPONENT',
-                      style: TextStyle(
+                    Text(
+                      l10n.tr('SELECT COMPONENT', 'ОБЕРІТЬ КОМПОНЕНТ'),
+                      style: const TextStyle(
                         color: AppColors.textSecondary,
                         fontSize: 10.5,
                         fontWeight: FontWeight.w500,
@@ -499,9 +550,12 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
                       ),
                     ),
                     const SizedBox(height: 5),
-                    const Text(
-                      'Tap to choose from component list',
-                      style: TextStyle(
+                    Text(
+                      l10n.tr(
+                        'Tap to choose from component list',
+                        'Натисніть, щоб вибрати зі списку',
+                      ),
+                      style: const TextStyle(
                         color: AppColors.textMuted,
                         fontSize: 11,
                       ),
@@ -521,7 +575,7 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
     );
   }
 
-  Widget _buildDateCard() {
+  Widget _buildDateCard(AppLocalizations l10n) {
     return GestureDetector(
       onTap: _pickServiceDate,
       child: Container(
@@ -537,9 +591,9 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'SERVICE DATE',
-                    style: TextStyle(
+                  Text(
+                    l10n.tr('SERVICE DATE', 'ДАТА ТО'),
+                    style: const TextStyle(
                       color: AppColors.textSecondary,
                       fontSize: 10,
                       letterSpacing: 0.4,
@@ -568,7 +622,7 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
     );
   }
 
-  Widget _buildCostCard() {
+  Widget _buildCostCard(AppLocalizations l10n) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
@@ -579,9 +633,9 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'COST / EXPENSE',
-            style: TextStyle(
+          Text(
+            l10n.tr('COST / EXPENSE', 'ВАРТІСТЬ / ВИТРАТИ'),
+            style: const TextStyle(
               color: AppColors.textSecondary,
               fontSize: 10,
               letterSpacing: 0.4,
@@ -590,6 +644,7 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
           const SizedBox(height: 3),
           TextField(
             controller: _costController,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
             style: const TextStyle(
               color: Colors.white,
               fontSize: 14.5,
@@ -600,6 +655,11 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
               isDense: true,
               contentPadding: EdgeInsets.symmetric(vertical: 2),
               border: InputBorder.none,
+              hintText: r'$0.00',
+              hintStyle: TextStyle(
+                color: AppColors.textMuted,
+                fontSize: 14,
+              ),
             ),
           ),
         ],
@@ -607,7 +667,7 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
     );
   }
 
-  Widget _buildResetToggleCard() {
+  Widget _buildResetToggleCard(AppLocalizations l10n) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
@@ -630,10 +690,13 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
             inactiveTrackColor: const Color(0xFF253027),
           ),
           const SizedBox(width: 10),
-          const Expanded(
+          Expanded(
             child: Text(
-              'Reset component wear counter to 100%',
-              style: TextStyle(
+              l10n.tr(
+                'Reset component wear counter to 100%',
+                'Скинути лічильник зносу компонента до 100%',
+              ),
+              style: const TextStyle(
                 color: Colors.white,
                 fontSize: 13.5,
                 fontWeight: FontWeight.w600,
@@ -645,7 +708,7 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
     );
   }
 
-  Widget _buildCustomWorkTypeField() {
+  Widget _buildCustomWorkTypeField(AppLocalizations l10n) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -664,9 +727,9 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'CUSTOM WORK TYPE',
-                style: TextStyle(
+              Text(
+                l10n.tr('CUSTOM WORK TYPE', 'ВЛАСНИЙ ТИП РОБІТ'),
+                style: const TextStyle(
                   color: AppColors.textSecondary,
                   fontSize: 10.5,
                   letterSpacing: 0.4,
@@ -683,12 +746,15 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
                 },
                 style: const TextStyle(color: Colors.white, fontSize: 14),
                 cursorColor: AppColors.primary,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   isDense: true,
                   contentPadding: EdgeInsets.zero,
                   border: InputBorder.none,
-                  hintText: 'e.g. Wheel Truing, Chain Waxing',
-                  hintStyle: TextStyle(
+                  hintText: l10n.tr(
+                    'e.g. Wheel Truing, Chain Waxing',
+                    'напр.: Правка колеса, Воскування ланцюга',
+                  ),
+                  hintStyle: const TextStyle(
                     color: AppColors.textMuted,
                     fontSize: 13.5,
                   ),
@@ -714,7 +780,7 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
     );
   }
 
-  Widget _buildNotesField() {
+  Widget _buildNotesField(AppLocalizations l10n) {
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -725,9 +791,9 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'MECHANIC / WORKSHOP NOTES',
-            style: TextStyle(
+          Text(
+            l10n.tr('MECHANIC / WORKSHOP NOTES', 'НОТАТКИ МАЙСТРА / СЕРВІСУ'),
+            style: const TextStyle(
               color: AppColors.textSecondary,
               fontSize: 10.5,
               letterSpacing: 0.4,
@@ -743,10 +809,18 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
               height: 1.4,
             ),
             cursorColor: AppColors.primary,
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               isDense: true,
               contentPadding: EdgeInsets.zero,
               border: InputBorder.none,
+              hintText: l10n.tr(
+                'Optional maintenance or workshop notes',
+                'Необов’язкові нотатки про ТО',
+              ),
+              hintStyle: const TextStyle(
+                color: AppColors.textMuted,
+                fontSize: 13.5,
+              ),
             ),
           ),
         ],

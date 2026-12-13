@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/widgets/sync_error_banner.dart';
+import '../../l10n/app_localizations.dart';
 import '../../models/bike_diary_models.dart';
 import '../../providers/garage_provider.dart';
 import 'new_maintenance_entry_screen.dart';
@@ -39,6 +41,7 @@ class _ServiceLogScreenState extends State<ServiceLogScreen> {
   }
 
   Future<bool> _confirmDeleteDialog(ServiceEntry entry) async {
+    final l10n = context.l10nRead;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -47,27 +50,30 @@ class _ServiceLogScreenState extends State<ServiceLogScreen> {
           borderRadius: BorderRadius.circular(18),
           side: const BorderSide(color: Color(0xFF28322B)),
         ),
-        title: const Text(
-          'Delete Service Entry?',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        title: Text(
+          l10n.tr('Delete Service Entry?', 'Видалити запис ТО?'),
+          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
         ),
         content: Text(
-          'Are you sure you want to delete "${entry.title}" from the service log?',
+          l10n.tr(
+            'Are you sure you want to delete "${entry.title}" from the service log?',
+            'Ви впевнені, що хочете видалити "${entry.title}" із журналу обслуговування?',
+          ),
           style: const TextStyle(color: AppColors.textSecondary, fontSize: 13.5),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text(
-              'Cancel',
-              style: TextStyle(color: AppColors.textSecondary),
+            child: Text(
+              l10n.cancel,
+              style: const TextStyle(color: AppColors.textSecondary),
             ),
           ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text(
-              'Delete',
-              style: TextStyle(
+            child: Text(
+              l10n.delete,
+              style: const TextStyle(
                 color: Color(0xFFFF5A5A),
                 fontWeight: FontWeight.bold,
               ),
@@ -82,7 +88,12 @@ class _ServiceLogScreenState extends State<ServiceLogScreen> {
   Future<void> _confirmDeleteEntry(ServiceEntry entry) async {
     final confirmed = await _confirmDeleteDialog(entry);
     if (confirmed && mounted) {
-      context.read<GarageProvider>().deleteServiceLog(entry.id);
+      final provider = context.read<GarageProvider>();
+      final ok = await provider.deleteServiceLog(entry.id);
+      if (!mounted) return;
+      if (!ok) {
+        showMutationErrorSnackBar(context, provider.mutationError);
+      }
     }
   }
 
@@ -99,14 +110,14 @@ class _ServiceLogScreenState extends State<ServiceLogScreen> {
     }
   }
 
-  String get _sortLabel {
+  String _sortLabel(AppLocalizations l10n) {
     switch (_sortMode) {
       case _ServiceSortMode.newestFirst:
-        return 'Newest';
+        return l10n.tr('Newest', 'Найновіші');
       case _ServiceSortMode.oldestFirst:
-        return 'Oldest';
+        return l10n.tr('Oldest', 'Найстаріші');
       case _ServiceSortMode.costDesc:
-        return 'Highest Cost';
+        return l10n.tr('Highest Cost', 'Найдорожчі');
     }
   }
 
@@ -144,6 +155,7 @@ class _ServiceLogScreenState extends State<ServiceLogScreen> {
           body: SafeArea(
             child: Consumer<GarageProvider>(
               builder: (context, provider, _) {
+                final l10n = context.l10n;
                 if (provider.isLoading) {
                   return const Center(
                     child: CircularProgressIndicator(color: AppColors.primary),
@@ -170,6 +182,13 @@ class _ServiceLogScreenState extends State<ServiceLogScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (provider.errorMessage != null)
+                        SyncErrorBanner(
+                          message: provider.errorMessage!,
+                          onRetry: () => context
+                              .read<GarageProvider>()
+                              .loadGarageData(),
+                        ),
                       _buildHeader(bikeId: bikeId),
                       const SizedBox(height: 18),
                       _buildSummaryCard(
@@ -208,7 +227,7 @@ class _ServiceLogScreenState extends State<ServiceLogScreen> {
                                     ),
                                   ),
                                   child: Text(
-                                    filter,
+                                    l10n.serviceCategoryLabel(filter),
                                     style: TextStyle(
                                       color: isSelected
                                           ? AppColors.primary
@@ -229,14 +248,20 @@ class _ServiceLogScreenState extends State<ServiceLogScreen> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text(
-                            'Recent service (${visibleEntries.length})',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 16.5,
-                              fontWeight: FontWeight.bold,
+                          Expanded(
+                            child: Text(
+                              l10n.tr(
+                                'Recent service (${visibleEntries.length})',
+                                'Останнє ТО (${visibleEntries.length})',
+                              ),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 16.5,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
+                          const SizedBox(width: 8),
                           GestureDetector(
                             onTap: _cycleSortMode,
                             child: Container(
@@ -261,7 +286,7 @@ class _ServiceLogScreenState extends State<ServiceLogScreen> {
                                   ),
                                   const SizedBox(width: 5),
                                   Text(
-                                    _sortLabel,
+                                    _sortLabel(l10n),
                                     style: const TextStyle(
                                       color: AppColors.textSecondary,
                                       fontSize: 11.5,
@@ -279,7 +304,10 @@ class _ServiceLogScreenState extends State<ServiceLogScreen> {
                         child: visibleEntries.isEmpty
                             ? Center(
                                 child: Text(
-                                  'No service entries in "$_selectedFilter"',
+                                  l10n.tr(
+                                    'No service entries in "$_selectedFilter"',
+                                    'Немає записів у категорії "${l10n.serviceCategoryLabel(_selectedFilter)}"',
+                                  ),
                                   style: const TextStyle(
                                     color: AppColors.textSecondary,
                                     fontSize: 14,
@@ -376,10 +404,10 @@ class _ServiceLogScreenState extends State<ServiceLogScreen> {
           ),
         ),
         const SizedBox(width: 14),
-        const Expanded(
+        Expanded(
           child: Text(
-            'Service Log',
-            style: TextStyle(
+            context.l10n.tr('Service Log', 'Журнал обслуговування'),
+            style: const TextStyle(
               color: AppColors.textPrimary,
               fontSize: 22,
               fontWeight: FontWeight.bold,
@@ -400,16 +428,16 @@ class _ServiceLogScreenState extends State<ServiceLogScreen> {
               );
             },
             borderRadius: BorderRadius.circular(20),
-            child: const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.add_rounded, color: Colors.black, size: 17),
-                  SizedBox(width: 4),
+                  const Icon(Icons.add_rounded, color: Colors.black, size: 17),
+                  const SizedBox(width: 4),
                   Text(
-                    'Add',
-                    style: TextStyle(
+                    context.l10n.add,
+                    style: const TextStyle(
                       color: Colors.black,
                       fontSize: 12.5,
                       fontWeight: FontWeight.bold,
@@ -459,9 +487,12 @@ class _ServiceLogScreenState extends State<ServiceLogScreen> {
                   ),
                 ),
                 const SizedBox(height: 2),
-                const Text(
-                  'spent on this bike',
-                  style: TextStyle(
+                Text(
+                  context.l10n.tr(
+                    'spent on this bike',
+                    'витрачено на цей велосипед',
+                  ),
+                  style: const TextStyle(
                     color: Colors.white,
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
@@ -469,7 +500,10 @@ class _ServiceLogScreenState extends State<ServiceLogScreen> {
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  '$bikeName · all-time service total',
+                  context.l10n.tr(
+                    '$bikeName · all-time service total',
+                    '$bikeName · загалом за весь час',
+                  ),
                   style: const TextStyle(
                     color: AppColors.textSecondary,
                     fontSize: 11,
@@ -560,6 +594,7 @@ class _ServiceEntryCard extends StatelessWidget {
                   ],
                 ),
               ),
+              const SizedBox(width: 8),
               Text(
                 '\$${entry.cost.toStringAsFixed(2)}',
                 style: TextStyle(
@@ -570,48 +605,57 @@ class _ServiceEntryCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          Text(
-            entry.notes,
-            style: const TextStyle(
-              color: AppColors.textSecondary,
-              fontSize: 12.5,
-              height: 1.35,
+          if (entry.notes.trim().isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(
+              entry.notes,
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 12.5,
+                height: 1.35,
+              ),
             ),
-          ),
+          ],
           const SizedBox(height: 12),
           Row(
             children: [
-              Text(
-                entry.dateLabel,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      entry.dateLabel,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (entry.resetCounter)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF193822),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          context.l10n.tr('Reset to 100%', 'Скинуто до 100%'),
+                          style: const TextStyle(
+                            color: AppColors.primary,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ),
-              if (entry.resetCounter) ...[
-                const SizedBox(width: 10),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF193822),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: const Text(
-                    'Reset to 100%',
-                    style: TextStyle(
-                      color: AppColors.primary,
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-              ],
-              const Spacer(),
+              const SizedBox(width: 8),
               _CircleIconAction(
                 icon: Icons.manage_accounts_outlined,
                 iconColor: AppColors.textSecondary,

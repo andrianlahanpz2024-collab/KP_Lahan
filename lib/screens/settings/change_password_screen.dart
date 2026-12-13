@@ -5,6 +5,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/utils/validators.dart';
 import '../../core/widgets/custom_text_field.dart';
 import '../../core/widgets/primary_button.dart';
+import '../../l10n/app_localizations.dart';
 import '../../providers/auth_provider.dart';
 import 'settings_screen.dart';
 
@@ -62,15 +63,19 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
     );
     if (!mounted) return;
 
+    final l10n = context.l10nRead;
     if (success) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           backgroundColor: AppColors.surfaceInput,
           content: Text(
-            'Password updated successfully!',
-            style: TextStyle(color: AppColors.primary),
+            l10n.tr(
+              'Password updated successfully!',
+              'Пароль успішно оновлено!',
+            ),
+            style: const TextStyle(color: AppColors.primary),
           ),
-          duration: Duration(seconds: 2),
+          duration: const Duration(seconds: 2),
         ),
       );
       _onGoBack();
@@ -78,7 +83,10 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: Colors.redAccent,
-          content: Text(auth.errorMessage ?? 'Password update failed'),
+          content: Text(
+            auth.errorMessage ??
+                l10n.tr('Password update failed', 'Не вдалося оновити пароль'),
+          ),
         ),
       );
     }
@@ -86,6 +94,7 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final isLoading = context.watch<AuthProvider>().isLoading;
 
     return PopScope(
@@ -119,9 +128,9 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
               ),
             ),
           ),
-          title: const Text(
-            'Change Password',
-            style: TextStyle(
+          title: Text(
+            l10n.tr('Change Password', 'Змінити пароль'),
+            style: const TextStyle(
               color: AppColors.textPrimary,
               fontSize: 20,
               fontWeight: FontWeight.bold,
@@ -159,19 +168,22 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
                 ),
                 const SizedBox(height: 20),
 
-                const Text(
-                  'Create New Password',
-                  style: TextStyle(
+                Text(
+                  l10n.tr('Create New Password', 'Створіть новий пароль'),
+                  style: const TextStyle(
                     color: AppColors.textPrimary,
                     fontSize: 24,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
                 const SizedBox(height: 8),
-                const Text(
-                  'Your new password must be at least 6 characters long.',
+                Text(
+                  l10n.tr(
+                    'Your new password must be at least 6 characters long.',
+                    'Новий пароль має містити щонайменше 6 символів.',
+                  ),
                   textAlign: TextAlign.center,
-                  style: TextStyle(
+                  style: const TextStyle(
                     color: AppColors.textSecondary,
                     fontSize: 14,
                     height: 1.4,
@@ -187,39 +199,56 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
                     children: [
                       // Поточний пароль
                       CustomTextField(
-                        label: 'CURRENT PASSWORD',
-                        hintText: 'Enter current password',
+                        label: l10n.tr('CURRENT PASSWORD', 'ПОТОЧНИЙ ПАРОЛЬ'),
+                        hintText: l10n.tr(
+                          'Enter current password',
+                          'Введіть поточний пароль',
+                        ),
                         controller: _currentPassController,
                         prefixIcon: Icons.lock_outline_rounded,
                         isPassword: true,
-                        validator: Validators.validateCurrentPassword,
+                        validator: (v) => Validators.validateCurrentPassword(
+                          v,
+                          isUk: l10n.isUk,
+                        ),
                       ),
                       const SizedBox(height: 14),
 
                       // Новий пароль
                       CustomTextField(
-                        label: 'NEW PASSWORD',
-                        hintText: 'Enter new password',
+                        label: l10n.tr('NEW PASSWORD', 'НОВИЙ ПАРОЛЬ'),
+                        hintText: l10n.tr(
+                          'Enter new password',
+                          'Введіть новий пароль',
+                        ),
                         controller: _newPassController,
                         prefixIcon: Icons.lock_reset_rounded,
                         isPassword: true,
                         validator: (val) => Validators.validateNewPassword(
                           val,
                           _currentPassController.text.trim(),
+                          isUk: l10n.isUk,
                         ),
                       ),
                       const SizedBox(height: 14),
 
                       // Підтвердження нового пароля
                       CustomTextField(
-                        label: 'CONFIRM NEW PASSWORD',
-                        hintText: 'Confirm new password',
+                        label: l10n.tr(
+                          'CONFIRM NEW PASSWORD',
+                          'ПІДТВЕРДІТЬ НОВИЙ ПАРОЛЬ',
+                        ),
+                        hintText: l10n.tr(
+                          'Confirm new password',
+                          'Підтвердіть новий пароль',
+                        ),
                         controller: _confirmPassController,
                         prefixIcon: Icons.lock_rounded,
                         isPassword: true,
                         validator: (val) => Validators.validateConfirmPassword(
                           val,
                           _newPassController.text.trim(),
+                          isUk: l10n.isUk,
                         ),
                       ),
                     ],
@@ -229,7 +258,7 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
 
                 // Кнопка оновлення
                 PrimaryButton(
-                  text: 'Update Password',
+                  text: l10n.tr('Update Password', 'Оновити пароль'),
                   icon: Icons.shield_outlined,
                   isLoading: isLoading,
                   onPressed: isLoading ? null : _onUpdatePassword,

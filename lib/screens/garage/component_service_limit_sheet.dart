@@ -3,8 +3,11 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/primary_button.dart';
+import '../../core/widgets/sync_error_banner.dart';
+import '../../l10n/app_localizations.dart';
 import '../../models/bike_diary_models.dart';
 import '../../providers/garage_provider.dart';
+import '../../providers/profile_provider.dart';
 
 /// Модальне вікно редагування сервісного інтервалу або видалення компонента
 class ComponentServiceLimitSheet extends StatefulWidget {
@@ -81,9 +84,12 @@ class _ComponentServiceLimitSheetState
         }
       }
     }
-    final initialText = _component != null
-        ? _formatNumber(_component!.limit.round())
-        : '2,000';
+    final profile = context.maybeReadProfile();
+    final rawLimit = _component?.limit ?? 2000;
+    final rawUnit = _component?.unit ?? 'km';
+    final displayLimit =
+        profile?.convertComponentValue(rawLimit, rawUnit) ?? rawLimit;
+    final initialText = _formatNumber(displayLimit.round());
     _limitController = TextEditingController(text: initialText);
     _limitController.addListener(_onLimitChanged);
   }
@@ -99,15 +105,29 @@ class _ComponentServiceLimitSheetState
     super.dispose();
   }
 
-  double get _currentUsage => _component?.currentUsage ?? 140;
-  double get _oldLimit => _component?.limit ?? 1500;
-  double get _defaultLimit => _component?.defaultLimit ?? 1500;
-  String get _unit => _component?.unit ?? 'km';
+  double get _rawCurrentUsage => _component?.currentUsage ?? 140;
+  double get _rawOldLimit => _component?.limit ?? 1500;
+  double get _rawDefaultLimit => _component?.defaultLimit ?? 1500;
+  String get _rawUnit => _component?.unit ?? 'km';
 
-  double get _parsedNewLimit {
+  double _displayCurrentUsage(ProfileProvider? profile) =>
+      profile?.convertComponentValue(_rawCurrentUsage, _rawUnit) ??
+      _rawCurrentUsage;
+
+  double _displayOldLimit(ProfileProvider? profile) =>
+      profile?.convertComponentValue(_rawOldLimit, _rawUnit) ?? _rawOldLimit;
+
+  double _displayDefaultLimit(ProfileProvider? profile) =>
+      profile?.convertComponentValue(_rawDefaultLimit, _rawUnit) ??
+      _rawDefaultLimit;
+
+  String _displayUnit(ProfileProvider? profile) =>
+      profile?.formatComponentUnit(_rawUnit) ?? _rawUnit;
+
+  double _parsedDisplayLimit(ProfileProvider? profile) {
     final cleaned = _limitController.text.replaceAll(',', '').trim();
     final val = double.tryParse(cleaned);
-    if (val == null || val <= 0) return _oldLimit;
+    if (val == null || val <= 0) return _displayOldLimit(profile);
     return val;
   }
 
@@ -128,18 +148,30 @@ class _ComponentServiceLimitSheetState
     return buf.toString();
   }
 
-  void _saveLimit() {
+  Future<void> _saveLimit() async {
     if (_resolvedBikeId != null && _component != null) {
-      context.read<GarageProvider>().updateComponent(
+      final profile = context.maybeReadProfile();
+      final displayLimit = _parsedDisplayLimit(profile);
+      final metricLimit =
+          profile?.toMetricComponentValue(displayLimit, _rawUnit) ??
+              displayLimit;
+      final provider = context.read<GarageProvider>();
+      final ok = await provider.updateComponent(
         bikeId: _resolvedBikeId!,
-        updatedComponent: _component!.copyWith(limit: _parsedNewLimit),
+        updatedComponent: _component!.copyWith(limit: metricLimit),
       );
+      if (!mounted) return;
+      if (!ok) {
+        showMutationErrorSnackBar(context, provider.mutationError);
+        return;
+      }
     }
-    Navigator.of(context).pop();
+    if (mounted) Navigator.of(context).pop();
   }
 
   Future<void> _deleteComponent() async {
     if (_resolvedBikeId == null || _component == null) return;
+    final l10n = context.l10nRead;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -148,27 +180,30 @@ class _ComponentServiceLimitSheetState
           borderRadius: BorderRadius.circular(18),
           side: const BorderSide(color: Color(0xFF28322B)),
         ),
-        title: const Text(
-          'Delete Component?',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        title: Text(
+          l10n.tr('Delete Component?', 'Видалити компонент?'),
+          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
         ),
         content: Text(
-          'Remove "${_component!.name}" from tracked components?',
+          l10n.tr(
+            'Remove "${_component!.name}" from tracked components?',
+            'Прибрати "${_component!.name}" зі списку відстежуваних компонентів?',
+          ),
           style: const TextStyle(color: AppColors.textSecondary, fontSize: 13.5),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text(
-              'Cancel',
-              style: TextStyle(color: AppColors.textSecondary),
+            child: Text(
+              l10n.cancel,
+              style: const TextStyle(color: AppColors.textSecondary),
             ),
           ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text(
-              'Delete',
-              style: TextStyle(
+            child: Text(
+              l10n.delete,
+              style: const TextStyle(
                 color: Color(0xFFFF5A5A),
                 fontWeight: FontWeight.bold,
               ),
@@ -178,23 +213,38 @@ class _ComponentServiceLimitSheetState
       ),
     );
     if (confirmed == true && mounted) {
-      context.read<GarageProvider>().deleteComponent(
+      final provider = context.read<GarageProvider>();
+      final ok = await provider.deleteComponent(
         bikeId: _resolvedBikeId!,
         componentId: _component!.id,
       );
+      if (!mounted) return;
+      if (!ok) {
+        showMutationErrorSnackBar(context, provider.mutationError);
+        return;
+      }
       Navigator.of(context).pop();
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final profile = context.maybeWatchProfile();
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-    final newLimit = _parsedNewLimit;
-    final currentPct = _remainingPct(_currentUsage, _oldLimit);
-    final newPct = _remainingPct(_currentUsage, newLimit);
+    final currentUsage = _displayCurrentUsage(profile);
+    final oldLimit = _displayOldLimit(profile);
+    final defaultLimit = _displayDefaultLimit(profile);
+    final newLimit = _parsedDisplayLimit(profile);
+    final unit = _displayUnit(profile);
+    final currentPct = _remainingPct(currentUsage, oldLimit);
+    final newPct = _remainingPct(currentUsage, newLimit);
     final title = _component?.name ?? widget.componentTitle;
     final subtitle = _component != null
-        ? 'Current usage: ${_formatNumber(_currentUsage.round())} $_unit'
+        ? l10n.tr(
+            'Current usage: ${_formatNumber(currentUsage.round())} $unit',
+            'Поточний пробіг: ${_formatNumber(currentUsage.round())} $unit',
+          )
         : widget.componentSubtitle;
     final icon = _component?.icon ?? widget.componentIcon;
     final iconColor = _component?.accentColor ?? widget.iconColor;
@@ -232,9 +282,9 @@ class _ComponentServiceLimitSheetState
                 ),
               ),
               const SizedBox(width: 12),
-              const Text(
-                'Component Service Limit',
-                style: TextStyle(
+              Text(
+                l10n.tr('Component Service Limit', 'Сервісний інтервал компонента'),
+                style: const TextStyle(
                   color: Colors.white,
                   fontSize: 19,
                   fontWeight: FontWeight.bold,
@@ -297,7 +347,10 @@ class _ComponentServiceLimitSheetState
           ),
           const SizedBox(height: 18),
           Text(
-            'Service Interval / Lifespan ($_unit)',
+            l10n.tr(
+              'Service Interval / Lifespan ($unit)',
+              'Інтервал обслуговування / ресурс ($unit)',
+            ),
             style: const TextStyle(
               color: Colors.white,
               fontSize: 13.5,
@@ -335,7 +388,7 @@ class _ComponentServiceLimitSheetState
                   ),
                 ),
                 Text(
-                  _unit,
+                  unit,
                   style: const TextStyle(
                     color: AppColors.textSecondary,
                     fontSize: 14,
@@ -346,7 +399,10 @@ class _ComponentServiceLimitSheetState
           ),
           const SizedBox(height: 10),
           Text(
-            'Standard limit is ${_formatNumber(_defaultLimit.round())} $_unit. Adjust based on manufacturer specifications or riding style.',
+            l10n.tr(
+              'Standard limit is ${_formatNumber(defaultLimit.round())} $unit. Adjust based on manufacturer specifications or riding style.',
+              'Стандартний ліміт становить ${_formatNumber(defaultLimit.round())} $unit. Скоригуйте під характеристики виробника або стиль їзди.',
+            ),
             style: const TextStyle(
               color: AppColors.textSecondary,
               fontSize: 12,
@@ -368,9 +424,9 @@ class _ComponentServiceLimitSheetState
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Wear Preview after update',
-                  style: TextStyle(
+                Text(
+                  l10n.tr('Wear Preview after update', 'Прогноз зносу після оновлення'),
+                  style: const TextStyle(
                     color: Colors.white,
                     fontSize: 13.5,
                     fontWeight: FontWeight.w600,
@@ -378,7 +434,10 @@ class _ComponentServiceLimitSheetState
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  'Current: ${_formatNumber(_currentUsage.round())} / ${_formatNumber(_oldLimit.round())} $_unit ($currentPct% life remaining)',
+                  l10n.tr(
+                    'Current: ${_formatNumber(currentUsage.round())} / ${_formatNumber(oldLimit.round())} $unit ($currentPct% life remaining)',
+                    'Зараз: ${_formatNumber(currentUsage.round())} / ${_formatNumber(oldLimit.round())} $unit ($currentPct% ресурсу)',
+                  ),
                   style: const TextStyle(
                     color: AppColors.textSecondary,
                     fontSize: 12.5,
@@ -386,7 +445,10 @@ class _ComponentServiceLimitSheetState
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'New: ${_formatNumber(_currentUsage.round())} / ${_formatNumber(newLimit.round())} $_unit ($newPct% life remaining)',
+                  l10n.tr(
+                    'New: ${_formatNumber(currentUsage.round())} / ${_formatNumber(newLimit.round())} $unit ($newPct% life remaining)',
+                    'Новий: ${_formatNumber(currentUsage.round())} / ${_formatNumber(newLimit.round())} $unit ($newPct% ресурсу)',
+                  ),
                   style: const TextStyle(
                     color: AppColors.primary,
                     fontSize: 12.5,
@@ -411,7 +473,9 @@ class _ComponentServiceLimitSheetState
           Center(
             child: OutlinedButton(
               onPressed: () {
-                _limitController.text = _formatNumber(_defaultLimit.round());
+                final p = context.maybeReadProfile();
+                _limitController.text =
+                    _formatNumber(_displayDefaultLimit(p).round());
               },
               style: OutlinedButton.styleFrom(
                 foregroundColor: AppColors.primary,
@@ -427,7 +491,10 @@ class _ComponentServiceLimitSheetState
                 ),
               ),
               child: Text(
-                'Reset to ${_formatNumber(_defaultLimit.round())} $_unit default',
+                l10n.tr(
+                  'Reset to ${_formatNumber(defaultLimit.round())} $unit default',
+                  'Скинути до стандартних ${_formatNumber(defaultLimit.round())} $unit',
+                ),
                 style: const TextStyle(
                   color: AppColors.primary,
                   fontSize: 13.5,
@@ -438,7 +505,8 @@ class _ComponentServiceLimitSheetState
           ),
           const SizedBox(height: 14),
           PrimaryButton(
-            text: 'Save Limit',
+            text: l10n.tr('Save Limit', 'Зберегти ліміт'),
+            isLoading: context.watch<GarageProvider>().isSaving,
             onPressed: _saveLimit,
           ),
           if (_resolvedBikeId != null && _component != null) ...[
@@ -451,9 +519,9 @@ class _ComponentServiceLimitSheetState
                   color: Color(0xFFE85A45),
                   size: 18,
                 ),
-                label: const Text(
-                  'Remove Component',
-                  style: TextStyle(
+                label: Text(
+                  l10n.tr('Remove Component', 'Видалити компонент'),
+                  style: const TextStyle(
                     color: Color(0xFFE85A45),
                     fontWeight: FontWeight.w600,
                   ),

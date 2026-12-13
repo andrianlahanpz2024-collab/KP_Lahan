@@ -1,6 +1,12 @@
 import 'dart:math' as math;
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import '../core/theme/app_colors.dart';
+import '../repositories/firestore_collections.dart';
+
+export 'mutation_status.dart';
+export 'notification_model.dart';
+export 'user_profile_model.dart';
 
 /// Статус зносу компонента велосипеда
 enum ComponentStatus { safe, warning, critical }
@@ -26,6 +32,7 @@ extension ComponentStatusFilterLabel on ComponentStatusFilter {
 /// Модель компонента велосипеда для моніторингу зносу та сервісних інтервалів
 class BikeComponent {
   final String id;
+  final String bikeId;
   final String name;
   final String shortName;
   final IconData icon;
@@ -35,9 +42,11 @@ class BikeComponent {
   final String unit;
   final bool isTracked;
   final bool isCustom;
+  final DateTime? updatedAt;
 
   const BikeComponent({
     required this.id,
+    this.bikeId = '',
     required this.name,
     required this.shortName,
     required this.icon,
@@ -47,6 +56,7 @@ class BikeComponent {
     this.unit = 'km',
     this.isTracked = true,
     this.isCustom = false,
+    this.updatedAt,
   });
 
   double get remaining => math.max(0, limit - currentUsage);
@@ -120,8 +130,9 @@ class BikeComponent {
     }
   }
 
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> _baseMap() => {
         'id': id,
+        'bikeId': bikeId,
         'name': name,
         'shortName': shortName,
         'iconKey': _iconKeyFor(icon, shortName),
@@ -129,25 +140,60 @@ class BikeComponent {
         'limit': limit,
         'defaultLimit': defaultLimit,
         'unit': unit,
+        'status': status.name,
         'isTracked': isTracked,
         'isCustom': isCustom,
       };
 
-  factory BikeComponent.fromJson(Map<String, dynamic> json) {
+  Map<String, dynamic> toJson() => {
+        ..._baseMap(),
+        'updatedAt': updatedAt?.toIso8601String(),
+      };
+
+  Map<String, dynamic> toFirestore() => {
+        ..._baseMap(),
+        'updatedAt': Timestamp.fromDate(updatedAt ?? DateTime.now()),
+      };
+
+  factory BikeComponent.fromMap(
+    Map<String, dynamic> json, {
+    String? id,
+    String? bikeId,
+  }) {
     final shortName = (json['shortName'] as String?) ?? 'Part';
+    final rawUnit = (json['unit'] as String?)?.trim() ?? 'km';
+    final isLegacyHours = rawUnit.toLowerCase() == 'hours';
+    final scale = isLegacyHours ? 20.0 : 1.0;
     return BikeComponent(
-      id: (json['id'] as String?) ?? '',
+      id: id ?? (json['id'] as String?) ?? '',
+      bikeId: bikeId ?? (json['bikeId'] as String?) ?? '',
       name: (json['name'] as String?) ?? shortName,
       shortName: shortName,
       icon: _iconFromKey(json['iconKey'] as String?, shortName),
-      currentUsage: (json['currentUsage'] as num?)?.toDouble() ?? 0.0,
-      limit: (json['limit'] as num?)?.toDouble() ?? 1500.0,
-      defaultLimit: (json['defaultLimit'] as num?)?.toDouble() ?? 1500.0,
-      unit: (json['unit'] as String?) ?? 'km',
+      currentUsage: ((json['currentUsage'] as num?)?.toDouble() ?? 0.0) * scale,
+      limit: ((json['limit'] as num?)?.toDouble() ?? 1500.0) * scale,
+      defaultLimit:
+          ((json['defaultLimit'] as num?)?.toDouble() ?? 1500.0) * scale,
+      unit: isLegacyHours ? 'km' : rawUnit,
       isTracked: (json['isTracked'] as bool?) ?? true,
       isCustom: (json['isCustom'] as bool?) ?? false,
+      updatedAt: FirestoreCollections.parseNullableDate(json['updatedAt']),
     );
   }
+
+  factory BikeComponent.fromFirestore(
+    DocumentSnapshot<Map<String, dynamic>> doc, {
+    String? bikeId,
+  }) {
+    return BikeComponent.fromMap(
+      doc.data() ?? const {},
+      id: doc.id,
+      bikeId: bikeId,
+    );
+  }
+
+  factory BikeComponent.fromJson(Map<String, dynamic> json) =>
+      BikeComponent.fromMap(json);
 
   Color get accentColor {
     if (healthFraction > 0.30) return AppColors.primary;
@@ -174,6 +220,7 @@ class BikeComponent {
 
   BikeComponent copyWith({
     String? id,
+    String? bikeId,
     String? name,
     String? shortName,
     IconData? icon,
@@ -183,9 +230,11 @@ class BikeComponent {
     String? unit,
     bool? isTracked,
     bool? isCustom,
+    DateTime? updatedAt,
   }) {
     return BikeComponent(
       id: id ?? this.id,
+      bikeId: bikeId ?? this.bikeId,
       name: name ?? this.name,
       shortName: shortName ?? this.shortName,
       icon: icon ?? this.icon,
@@ -195,6 +244,7 @@ class BikeComponent {
       unit: unit ?? this.unit,
       isTracked: isTracked ?? this.isTracked,
       isCustom: isCustom ?? this.isCustom,
+      updatedAt: updatedAt ?? this.updatedAt,
     );
   }
 }
@@ -202,6 +252,7 @@ class BikeComponent {
 /// Модель велосипеда користувача
 class BikeModel {
   final String id;
+  final String userId;
   final String brand;
   final String model;
   final String category;
@@ -209,14 +260,17 @@ class BikeModel {
   final int year;
   final String colorName;
   final double weightKg;
+  final double initialMileageKm;
   final double mileageKm;
   final bool isActive;
   final String description;
   final String? imageAsset;
+  final String? imageUrl;
   final List<BikeComponent> components;
 
   const BikeModel({
     required this.id,
+    this.userId = '',
     required this.brand,
     required this.model,
     required this.category,
@@ -224,10 +278,12 @@ class BikeModel {
     required this.year,
     required this.colorName,
     required this.weightKg,
+    this.initialMileageKm = 0.0,
     required this.mileageKm,
     required this.isActive,
     required this.description,
     this.imageAsset,
+    this.imageUrl,
     required this.components,
   });
 
@@ -240,7 +296,7 @@ class BikeModel {
     final tracked = trackedComponents;
     if (tracked.isEmpty) return 100;
     final avg =
-        tracked.fold<double>(0, (sum, c) => sum + c.healthFraction) /
+        tracked.fold<double>(0, (total, c) => total + c.healthFraction) /
         tracked.length;
     return (avg * 100).round();
   }
@@ -249,6 +305,7 @@ class BikeModel {
 
   BikeModel copyWith({
     String? id,
+    String? userId,
     String? brand,
     String? model,
     String? category,
@@ -256,14 +313,17 @@ class BikeModel {
     int? year,
     String? colorName,
     double? weightKg,
+    double? initialMileageKm,
     double? mileageKm,
     bool? isActive,
     String? description,
     String? imageAsset,
+    String? imageUrl,
     List<BikeComponent>? components,
   }) {
     return BikeModel(
       id: id ?? this.id,
+      userId: userId ?? this.userId,
       brand: brand ?? this.brand,
       model: model ?? this.model,
       category: category ?? this.category,
@@ -271,16 +331,19 @@ class BikeModel {
       year: year ?? this.year,
       colorName: colorName ?? this.colorName,
       weightKg: weightKg ?? this.weightKg,
+      initialMileageKm: initialMileageKm ?? this.initialMileageKm,
       mileageKm: mileageKm ?? this.mileageKm,
       isActive: isActive ?? this.isActive,
       description: description ?? this.description,
       imageAsset: imageAsset ?? this.imageAsset,
+      imageUrl: imageUrl ?? this.imageUrl,
       components: components ?? this.components,
     );
   }
 
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> toFirestore() => {
         'id': id,
+        'userId': userId,
         'brand': brand,
         'model': model,
         'category': category,
@@ -288,17 +351,34 @@ class BikeModel {
         'year': year,
         'colorName': colorName,
         'weightKg': weightKg,
+        'initialMileageKm': initialMileageKm,
         'mileageKm': mileageKm,
         'isActive': isActive,
         'description': description,
         'imageAsset': imageAsset,
+        'imageUrl': imageUrl,
+      };
+
+  Map<String, dynamic> toJson() => {
+        ...toFirestore(),
         'components': components.map((c) => c.toJson()).toList(),
       };
 
-  factory BikeModel.fromJson(Map<String, dynamic> json) {
+  factory BikeModel.fromMap(
+    Map<String, dynamic> json, {
+    String? id,
+    List<BikeComponent>? components,
+  }) {
+    final resolvedId = id ?? (json['id'] as String?) ?? '';
     final rawComponents = (json['components'] as List<dynamic>?) ?? const [];
+    final resolvedComponents = components ??
+        rawComponents
+            .whereType<Map<String, dynamic>>()
+            .map((c) => BikeComponent.fromMap(c, bikeId: resolvedId))
+            .toList();
     return BikeModel(
-      id: (json['id'] as String?) ?? '',
+      id: resolvedId,
+      userId: (json['userId'] as String?) ?? '',
       brand: (json['brand'] as String?) ?? 'Bike',
       model: (json['model'] as String?) ?? '',
       category: (json['category'] as String?) ?? 'MTB',
@@ -306,22 +386,37 @@ class BikeModel {
       year: (json['year'] as num?)?.toInt() ?? DateTime.now().year,
       colorName: (json['colorName'] as String?) ?? 'Matte Emerald',
       weightKg: (json['weightKg'] as num?)?.toDouble() ?? 13.0,
+      initialMileageKm:
+          (json['initialMileageKm'] as num?)?.toDouble() ?? 0.0,
       mileageKm: (json['mileageKm'] as num?)?.toDouble() ?? 0.0,
       isActive: (json['isActive'] as bool?) ?? false,
       description: (json['description'] as String?) ?? '',
       imageAsset: json['imageAsset'] as String?,
-      components: rawComponents
-          .whereType<Map<String, dynamic>>()
-          .map(BikeComponent.fromJson)
-          .toList(),
+      imageUrl: json['imageUrl'] as String?,
+      components: resolvedComponents,
     );
   }
+
+  factory BikeModel.fromFirestore(
+    DocumentSnapshot<Map<String, dynamic>> doc, {
+    List<BikeComponent>? components,
+  }) {
+    return BikeModel.fromMap(
+      doc.data() ?? const {},
+      id: doc.id,
+      components: components,
+    );
+  }
+
+  factory BikeModel.fromJson(Map<String, dynamic> json) =>
+      BikeModel.fromMap(json);
 }
 
 /// Запис журналу обслуговування велосипеда
 class ServiceEntry {
   final String id;
   final String bikeId;
+  final String componentId;
   final String title;
   final String componentShortName;
   final String workType;
@@ -329,12 +424,14 @@ class ServiceEntry {
   final String notes;
   final DateTime date;
   final String dateLabel;
+  final double mileageAtServiceKm;
   final double cost;
   final bool resetCounter;
 
   const ServiceEntry({
     required this.id,
     required this.bikeId,
+    this.componentId = '',
     required this.title,
     required this.componentShortName,
     required this.workType,
@@ -342,6 +439,7 @@ class ServiceEntry {
     required this.notes,
     required this.date,
     required this.dateLabel,
+    this.mileageAtServiceKm = 0.0,
     required this.cost,
     this.resetCounter = false,
   });
@@ -366,6 +464,7 @@ class ServiceEntry {
   ServiceEntry copyWith({
     String? id,
     String? bikeId,
+    String? componentId,
     String? title,
     String? componentShortName,
     String? workType,
@@ -373,12 +472,14 @@ class ServiceEntry {
     String? notes,
     DateTime? date,
     String? dateLabel,
+    double? mileageAtServiceKm,
     double? cost,
     bool? resetCounter,
   }) {
     return ServiceEntry(
       id: id ?? this.id,
       bikeId: bikeId ?? this.bikeId,
+      componentId: componentId ?? this.componentId,
       title: title ?? this.title,
       componentShortName: componentShortName ?? this.componentShortName,
       workType: workType ?? this.workType,
@@ -386,38 +487,103 @@ class ServiceEntry {
       notes: notes ?? this.notes,
       date: date ?? this.date,
       dateLabel: dateLabel ?? this.dateLabel,
+      mileageAtServiceKm: mileageAtServiceKm ?? this.mileageAtServiceKm,
       cost: cost ?? this.cost,
       resetCounter: resetCounter ?? this.resetCounter,
     );
   }
 
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> _baseMap() => {
         'id': id,
         'bikeId': bikeId,
+        'componentId': componentId,
         'title': title,
         'componentShortName': componentShortName,
         'workType': workType,
         'filterCategory': filterCategory,
         'notes': notes,
-        'date': date.toIso8601String(),
         'dateLabel': dateLabel,
+        'mileageAtServiceKm': mileageAtServiceKm,
         'cost': cost,
         'resetCounter': resetCounter,
       };
 
-  factory ServiceEntry.fromJson(Map<String, dynamic> json) {
+  Map<String, dynamic> toJson() => {
+        ..._baseMap(),
+        'date': date.toIso8601String(),
+      };
+
+  Map<String, dynamic> toFirestore() => {
+        ..._baseMap(),
+        'date': Timestamp.fromDate(date),
+      };
+
+  factory ServiceEntry.fromMap(
+    Map<String, dynamic> json, {
+    String? id,
+  }) {
     return ServiceEntry(
-      id: (json['id'] as String?) ?? '',
+      id: id ?? (json['id'] as String?) ?? '',
       bikeId: (json['bikeId'] as String?) ?? '',
+      componentId: (json['componentId'] as String?) ?? '',
       title: (json['title'] as String?) ?? 'Service Entry',
       componentShortName: (json['componentShortName'] as String?) ?? 'Other',
       workType: (json['workType'] as String?) ?? 'Adjustment',
       filterCategory: (json['filterCategory'] as String?) ?? 'Maintenance',
       notes: (json['notes'] as String?) ?? '',
-      date: DateTime.tryParse((json['date'] as String?) ?? '') ?? DateTime.now(),
+      date: FirestoreCollections.parseDate(json['date']),
       dateLabel: (json['dateLabel'] as String?) ?? 'Oct 12, 2026',
+      mileageAtServiceKm:
+          (json['mileageAtServiceKm'] as num?)?.toDouble() ?? 0.0,
       cost: (json['cost'] as num?)?.toDouble() ?? 0.0,
       resetCounter: (json['resetCounter'] as bool?) ?? false,
+    );
+  }
+
+  factory ServiceEntry.fromFirestore(
+    DocumentSnapshot<Map<String, dynamic>> doc,
+  ) {
+    return ServiceEntry.fromMap(doc.data() ?? const {}, id: doc.id);
+  }
+
+  factory ServiceEntry.fromJson(Map<String, dynamic> json) =>
+      ServiceEntry.fromMap(json);
+}
+
+/// GPS-точка треку поїздки для поля `routePoints` у Firestore
+class RoutePoint {
+  final double lat;
+  final double lng;
+  final double alt;
+  final DateTime timestamp;
+
+  const RoutePoint({
+    required this.lat,
+    required this.lng,
+    this.alt = 0.0,
+    required this.timestamp,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'lat': lat,
+        'lng': lng,
+        'alt': alt,
+        'timestamp': timestamp.toIso8601String(),
+      };
+
+  Map<String, dynamic> toFirestore() => {
+        'lat': lat,
+        'lng': lng,
+        'alt': alt,
+        'timestamp': Timestamp.fromDate(timestamp),
+      };
+
+  factory RoutePoint.fromMap(Map<String, dynamic> map) {
+    return RoutePoint(
+      lat: (map['lat'] as num?)?.toDouble() ?? 0.0,
+      lng: (map['lng'] as num?)?.toDouble() ?? 0.0,
+      alt: (map['alt'] as num?)?.toDouble() ?? 0.0,
+      timestamp: FirestoreCollections.parseDate(map['timestamp']),
     );
   }
 }
@@ -425,9 +591,13 @@ class ServiceEntry {
 /// Модель велопоїздки для щоденника поїздок
 class TripModel {
   final String id;
+  final String userId;
+  final String bikeId;
   final String title;
   final String location;
   final DateTime date;
+  final DateTime? startedAt;
+  final DateTime? endedAt;
   final String dateTimeLabel;
   final String bikeName;
   final double distanceKm;
@@ -435,14 +605,20 @@ class TripModel {
   final double avgSpeedKmh;
   final double maxSpeedKmh;
   final int elevationGainM;
+  final List<RoutePoint> routePoints;
   final String notes;
+  final List<String> mediaUrls;
   final Color accentColor;
 
   const TripModel({
     required this.id,
+    this.userId = '',
+    this.bikeId = '',
     required this.title,
     required this.location,
     required this.date,
+    this.startedAt,
+    this.endedAt,
     required this.dateTimeLabel,
     required this.bikeName,
     required this.distanceKm,
@@ -450,7 +626,9 @@ class TripModel {
     required this.avgSpeedKmh,
     required this.maxSpeedKmh,
     required this.elevationGainM,
+    this.routePoints = const [],
     required this.notes,
+    this.mediaUrls = const [],
     required this.accentColor,
   });
 
@@ -462,9 +640,13 @@ class TripModel {
 
   TripModel copyWith({
     String? id,
+    String? userId,
+    String? bikeId,
     String? title,
     String? location,
     DateTime? date,
+    DateTime? startedAt,
+    DateTime? endedAt,
     String? dateTimeLabel,
     String? bikeName,
     double? distanceKm,
@@ -472,14 +654,20 @@ class TripModel {
     double? avgSpeedKmh,
     double? maxSpeedKmh,
     int? elevationGainM,
+    List<RoutePoint>? routePoints,
     String? notes,
+    List<String>? mediaUrls,
     Color? accentColor,
   }) {
     return TripModel(
       id: id ?? this.id,
+      userId: userId ?? this.userId,
+      bikeId: bikeId ?? this.bikeId,
       title: title ?? this.title,
       location: location ?? this.location,
       date: date ?? this.date,
+      startedAt: startedAt ?? this.startedAt,
+      endedAt: endedAt ?? this.endedAt,
       dateTimeLabel: dateTimeLabel ?? this.dateTimeLabel,
       bikeName: bikeName ?? this.bikeName,
       distanceKm: distanceKm ?? this.distanceKm,
@@ -487,11 +675,103 @@ class TripModel {
       avgSpeedKmh: avgSpeedKmh ?? this.avgSpeedKmh,
       maxSpeedKmh: maxSpeedKmh ?? this.maxSpeedKmh,
       elevationGainM: elevationGainM ?? this.elevationGainM,
+      routePoints: routePoints ?? this.routePoints,
       notes: notes ?? this.notes,
+      mediaUrls: mediaUrls ?? this.mediaUrls,
       accentColor: accentColor ?? this.accentColor,
     );
   }
+
+  Map<String, dynamic> _baseMap() => {
+        'id': id,
+        'userId': userId,
+        'bikeId': bikeId,
+        'title': title,
+        'location': location,
+        'dateTimeLabel': dateTimeLabel,
+        'bikeName': bikeName,
+        'distanceKm': distanceKm,
+        'durationMinutes': durationMinutes,
+        'avgSpeedKmh': avgSpeedKmh,
+        'maxSpeedKmh': maxSpeedKmh,
+        'elevationGainM': elevationGainM,
+        'notes': notes,
+        'mediaUrls': mediaUrls,
+        'accentColorValue': accentColor.toARGB32(),
+      };
+
+  Map<String, dynamic> toJson() {
+    final start = startedAt ?? date;
+    final end = endedAt ?? start.add(Duration(minutes: durationMinutes));
+    return {
+      ..._baseMap(),
+      'startedAt': start.toIso8601String(),
+      'endedAt': end.toIso8601String(),
+      'routePoints': routePoints.map((p) => p.toJson()).toList(),
+    };
+  }
+
+  Map<String, dynamic> toFirestore() {
+    final start = startedAt ?? date;
+    final end = endedAt ?? start.add(Duration(minutes: durationMinutes));
+    return {
+      ..._baseMap(),
+      'startedAt': Timestamp.fromDate(start),
+      'endedAt': Timestamp.fromDate(end),
+      'routePoints': routePoints.map((p) => p.toFirestore()).toList(),
+    };
+  }
+
+  factory TripModel.fromMap(
+    Map<String, dynamic> map, {
+    String? id,
+  }) {
+    final startDate = FirestoreCollections.parseDate(
+      map['startedAt'] ?? map['date'],
+    );
+    final rawPoints = (map['routePoints'] as List<dynamic>?) ?? const [];
+    final rawMedia = (map['mediaUrls'] as List<dynamic>?) ?? const [];
+    final colorInt = (map['accentColorValue'] as num?)?.toInt();
+
+    return TripModel(
+      id: id ?? (map['id'] as String?) ?? '',
+      userId: (map['userId'] as String?) ?? '',
+      bikeId: (map['bikeId'] as String?) ?? '',
+      title: (map['title'] as String?) ?? 'Ride',
+      location: (map['location'] as String?) ?? '',
+      date: startDate,
+      startedAt: startDate,
+      endedAt: FirestoreCollections.parseNullableDate(map['endedAt']),
+      dateTimeLabel: (map['dateTimeLabel'] as String?) ?? '',
+      bikeName: (map['bikeName'] as String?) ?? '',
+      distanceKm: (map['distanceKm'] as num?)?.toDouble() ?? 0.0,
+      durationMinutes: (map['durationMinutes'] as num?)?.toInt() ?? 0,
+      avgSpeedKmh: (map['avgSpeedKmh'] as num?)?.toDouble() ?? 0.0,
+      maxSpeedKmh: (map['maxSpeedKmh'] as num?)?.toDouble() ?? 0.0,
+      elevationGainM: (map['elevationGainM'] as num?)?.toInt() ?? 0,
+      routePoints: rawPoints
+          .whereType<Map<String, dynamic>>()
+          .map(RoutePoint.fromMap)
+          .toList(),
+      notes: (map['notes'] as String?) ?? '',
+      mediaUrls: rawMedia.whereType<String>().toList(),
+      accentColor:
+          colorInt != null ? Color(colorInt) : AppColors.primary,
+    );
+  }
+
+  factory TripModel.fromFirestore(
+    DocumentSnapshot<Map<String, dynamic>> doc,
+  ) {
+    return TripModel.fromMap(doc.data() ?? const {}, id: doc.id);
+  }
+
+  factory TripModel.fromJson(Map<String, dynamic> json) =>
+      TripModel.fromMap(json);
 }
+
+/// Тип видимості мітки на карті: публічна (для всіх) чи особиста (лише автор)
+enum MarkerVisibility { public, private }
 
 /// Тип маркера на мапі
 enum MapMarkerType {
@@ -501,6 +781,19 @@ enum MapMarkerType {
   restStop,
   hazard,
   another,
+}
+
+MapMarkerType mapMarkerTypeFromName(String? value) {
+  for (final item in MapMarkerType.values) {
+    if (item.name == value) return item;
+  }
+  return MapMarkerType.another;
+}
+
+MarkerVisibility markerVisibilityFromName(String? value) {
+  return value == MarkerVisibility.private.name
+      ? MarkerVisibility.private
+      : MarkerVisibility.public;
 }
 
 extension MapMarkerTypeStyle on MapMarkerType {
@@ -559,42 +852,126 @@ extension MapMarkerTypeStyle on MapMarkerType {
 /// Модель користувацького маркера на мапі
 class MapMarkerModel {
   final String id;
+  final String userId;
   final String title;
   final MapMarkerType type;
+  final double latitude;
+  final double longitude;
   final double xFraction;
   final double yFraction;
   final double distanceKm;
   final String notes;
+  final String? photoUrl;
+  final MarkerVisibility visibility;
+  final DateTime? createdAt;
 
   const MapMarkerModel({
     required this.id,
+    this.userId = '',
     required this.title,
     required this.type,
+    this.latitude = 0.0,
+    this.longitude = 0.0,
     required this.xFraction,
     required this.yFraction,
     required this.distanceKm,
     this.notes = '',
+    this.photoUrl,
+    this.visibility = MarkerVisibility.public,
+    this.createdAt,
   });
+
+  bool get isPublic => visibility == MarkerVisibility.public;
+
+  bool get hasCoordinates => latitude != 0.0 || longitude != 0.0;
 
   String get chipLabel => '$title • ${distanceKm.toStringAsFixed(1)} km';
 
   MapMarkerModel copyWith({
     String? id,
+    String? userId,
     String? title,
     MapMarkerType? type,
+    double? latitude,
+    double? longitude,
     double? xFraction,
     double? yFraction,
     double? distanceKm,
     String? notes,
+    String? photoUrl,
+    bool clearPhotoUrl = false,
+    MarkerVisibility? visibility,
+    DateTime? createdAt,
   }) {
     return MapMarkerModel(
       id: id ?? this.id,
+      userId: userId ?? this.userId,
       title: title ?? this.title,
       type: type ?? this.type,
+      latitude: latitude ?? this.latitude,
+      longitude: longitude ?? this.longitude,
       xFraction: xFraction ?? this.xFraction,
       yFraction: yFraction ?? this.yFraction,
       distanceKm: distanceKm ?? this.distanceKm,
       notes: notes ?? this.notes,
+      photoUrl: clearPhotoUrl ? null : (photoUrl ?? this.photoUrl),
+      visibility: visibility ?? this.visibility,
+      createdAt: createdAt ?? this.createdAt,
     );
   }
+
+  Map<String, dynamic> _baseMap() => {
+        'id': id,
+        'userId': userId,
+        'title': title,
+        'type': type.name,
+        'latitude': latitude,
+        'longitude': longitude,
+        'xFraction': xFraction,
+        'yFraction': yFraction,
+        'distanceKm': distanceKm,
+        'notes': notes,
+        'photoUrl': photoUrl,
+        'visibility': visibility.name,
+      };
+
+  Map<String, dynamic> toJson() => {
+        ..._baseMap(),
+        'createdAt': createdAt?.toIso8601String(),
+      };
+
+  Map<String, dynamic> toFirestore() => {
+        ..._baseMap(),
+        'createdAt': Timestamp.fromDate(createdAt ?? DateTime.now()),
+      };
+
+  factory MapMarkerModel.fromMap(
+    Map<String, dynamic> map, {
+    String? id,
+  }) {
+    return MapMarkerModel(
+      id: id ?? (map['id'] as String?) ?? '',
+      userId: (map['userId'] as String?) ?? '',
+      title: (map['title'] as String?) ?? 'Marker',
+      type: mapMarkerTypeFromName(map['type'] as String?),
+      latitude: (map['latitude'] as num?)?.toDouble() ?? 0.0,
+      longitude: (map['longitude'] as num?)?.toDouble() ?? 0.0,
+      xFraction: (map['xFraction'] as num?)?.toDouble() ?? 0.5,
+      yFraction: (map['yFraction'] as num?)?.toDouble() ?? 0.5,
+      distanceKm: (map['distanceKm'] as num?)?.toDouble() ?? 0.0,
+      notes: (map['notes'] as String?) ?? '',
+      photoUrl: map['photoUrl'] as String?,
+      visibility: markerVisibilityFromName(map['visibility'] as String?),
+      createdAt: FirestoreCollections.parseNullableDate(map['createdAt']),
+    );
+  }
+
+  factory MapMarkerModel.fromFirestore(
+    DocumentSnapshot<Map<String, dynamic>> doc,
+  ) {
+    return MapMarkerModel.fromMap(doc.data() ?? const {}, id: doc.id);
+  }
+
+  factory MapMarkerModel.fromJson(Map<String, dynamic> json) =>
+      MapMarkerModel.fromMap(json);
 }

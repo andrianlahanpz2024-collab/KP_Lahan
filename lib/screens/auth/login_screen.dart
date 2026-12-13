@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../config/app_config.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/utils/validators.dart';
 import '../../core/widgets/app_logo.dart';
 import '../../core/widgets/custom_text_field.dart';
 import '../../core/widgets/primary_button.dart';
 import '../../core/widgets/social_button.dart';
+import '../../l10n/app_localizations.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/bike_diary_provider.dart';
 import '../../providers/garage_provider.dart';
@@ -60,10 +62,14 @@ class _LoginScreenState extends State<LoginScreen> {
       if (!mounted) return;
       Navigator.pushReplacementNamed(context, '/home');
     } else {
+      final l10n = context.l10nRead;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: Colors.redAccent,
-          content: Text(auth.errorMessage ?? 'Authentication error'),
+          content: Text(
+            auth.errorMessage ??
+                l10n.tr('Authentication error', 'Помилка автентифікації'),
+          ),
         ),
       );
     }
@@ -85,10 +91,16 @@ class _LoginScreenState extends State<LoginScreen> {
       if (!mounted) return;
       Navigator.pushReplacementNamed(context, '/home');
     } else if (auth.errorMessage != null) {
+      final l10n = context.l10nRead;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: Colors.redAccent,
-          content: Text('Google sign-in error: ${auth.errorMessage}'),
+          content: Text(
+            l10n.tr(
+              'Google sign-in error: ${auth.errorMessage}',
+              'Помилка входу через Google: ${auth.errorMessage}',
+            ),
+          ),
         ),
       );
     }
@@ -96,6 +108,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final auth = context.watch<AuthProvider>();
     final rememberMe = auth.rememberMe;
     final isLoading = auth.isLoading;
@@ -124,10 +137,39 @@ class _LoginScreenState extends State<LoginScreen> {
                   letterSpacing: -0.5,
                 ),
               ),
+              if (AppConfig.current.isDev) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF3A2810),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: const Color(0xFFD97706),
+                      width: 1.0,
+                    ),
+                  ),
+                  child: Text(
+                    'DEV · v${AppConfig.current.versionLabel}',
+                    style: const TextStyle(
+                      color: Color(0xFFFFB74D),
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 0.6,
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 8),
-              const Text(
-                'Track every ride. Remember every road.',
-                style: TextStyle(
+              Text(
+                l10n.tr(
+                  'Track every ride. Remember every road.',
+                  'Відстежуй кожну поїздку. Пам’ятай кожну дорогу.',
+                ),
+                style: const TextStyle(
                   color: AppColors.textSecondary,
                   fontSize: 15,
                   fontWeight: FontWeight.w400,
@@ -143,22 +185,24 @@ class _LoginScreenState extends State<LoginScreen> {
                   children: [
                     // Поле "Email"
                     CustomTextField(
-                      label: 'Email',
+                      label: l10n.tr('Email', 'Ел. пошта'),
                       hintText: 'alex.morgan@email.com',
                       controller: _emailController,
                       prefixIcon: Icons.mail_outline_rounded,
                       keyboardType: TextInputType.emailAddress,
-                      validator: Validators.validateEmail,
+                      validator: (v) =>
+                          Validators.validateEmail(v, isUk: l10n.isUk),
                     ),
                     const SizedBox(height: 14),
 
                     // Поле "Password"
                     CustomTextField(
-                      label: 'Password',
+                      label: l10n.tr('Password', 'Пароль'),
                       controller: _passwordController,
                       prefixIcon: Icons.lock_outline_rounded,
                       isPassword: true,
-                      validator: Validators.validateLoginPassword,
+                      validator: (v) =>
+                          Validators.validateLoginPassword(v, isUk: l10n.isUk),
                     ),
                   ],
                 ),
@@ -184,9 +228,9 @@ class _LoginScreenState extends State<LoginScreen> {
                               : AppColors.textMuted,
                         ),
                         const SizedBox(width: 6),
-                        const Text(
-                          'Remember me',
-                          style: TextStyle(
+                        Text(
+                          l10n.tr('Remember me', 'Запам’ятати мене'),
+                          style: const TextStyle(
                             color: AppColors.textSecondary,
                             fontSize: 14,
                             fontWeight: FontWeight.w400,
@@ -204,9 +248,9 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                       );
                     },
-                    child: const Text(
-                      'Forgot password?',
-                      style: TextStyle(
+                    child: Text(
+                      l10n.tr('Forgot password?', 'Забули пароль?'),
+                      style: const TextStyle(
                         color: AppColors.primary,
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
@@ -219,7 +263,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
               // Кнопка Sign In з індикатором завантаження
               PrimaryButton(
-                text: 'Sign In',
+                text: l10n.tr('Sign In', 'Увійти'),
                 icon: Icons.arrow_forward_rounded,
                 isLoading: isLoading,
                 onPressed: isLoading ? null : _onSignIn,
@@ -237,16 +281,19 @@ class _LoginScreenState extends State<LoginScreen> {
                   );
                 },
                 child: RichText(
-                  text: const TextSpan(
-                    style: TextStyle(fontSize: 14, fontFamily: 'Roboto'),
+                  text: TextSpan(
+                    style: const TextStyle(fontSize: 14, fontFamily: 'Roboto'),
                     children: [
                       TextSpan(
-                        text: 'New to Bike Diary? ',
-                        style: TextStyle(color: AppColors.textSecondary),
+                        text: l10n.tr(
+                          'New to Bike Diary? ',
+                          'Уперше в Bike Diary? ',
+                        ),
+                        style: const TextStyle(color: AppColors.textSecondary),
                       ),
                       TextSpan(
-                        text: 'Create account',
-                        style: TextStyle(
+                        text: l10n.tr('Create account', 'Створити акаунт'),
+                        style: const TextStyle(
                           color: AppColors.primary,
                           fontWeight: FontWeight.bold,
                         ),
@@ -258,23 +305,23 @@ class _LoginScreenState extends State<LoginScreen> {
               const SizedBox(height: 38),
 
               // Розділювач "or continue with"
-              const Row(
+              Row(
                 children: [
-                  Expanded(
+                  const Expanded(
                     child: Divider(color: AppColors.divider, thickness: 1),
                   ),
                   Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 14.0),
+                    padding: const EdgeInsets.symmetric(horizontal: 14.0),
                     child: Text(
-                      'or continue with',
-                      style: TextStyle(
+                      l10n.tr('or continue with', 'або увійдіть через'),
+                      style: const TextStyle(
                         color: AppColors.textMuted,
                         fontSize: 13,
                         fontWeight: FontWeight.w400,
                       ),
                     ),
                   ),
-                  Expanded(
+                  const Expanded(
                     child: Divider(color: AppColors.divider, thickness: 1),
                   ),
                 ],
@@ -283,7 +330,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
               // Кнопка Sign in with Google
               SocialButton(
-                text: 'Sign in with Google',
+                text: l10n.tr('Sign in with Google', 'Увійти через Google'),
                 onPressed: isLoading ? null : _onGoogleSignIn,
               ),
               const SizedBox(height: 24),

@@ -1,15 +1,21 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:lab_3/config/app_config.dart';
 import 'package:lab_3/main.dart';
+import 'package:lab_3/models/bike_diary_models.dart';
 import 'package:lab_3/providers/auth_provider.dart';
 import 'package:lab_3/providers/bike_diary_provider.dart';
 import 'package:lab_3/providers/garage_provider.dart';
+import 'package:lab_3/providers/media_storage_provider.dart';
 import 'package:lab_3/providers/profile_provider.dart';
 import 'package:lab_3/repositories/auth_repository.dart';
 import 'package:lab_3/repositories/bike_diary_store.dart';
 import 'package:lab_3/services/local_storage_service.dart';
+import 'package:lab_3/services/location_service.dart';
 import 'package:lab_3/screens/auth/login_screen.dart';
 import 'package:lab_3/screens/auth/register_screen.dart';
 import 'package:lab_3/screens/diary/ride_diary_screen.dart';
@@ -26,6 +32,51 @@ import 'package:lab_3/screens/home/home_screen.dart';
 import 'package:lab_3/screens/settings/change_password_screen.dart';
 import 'package:lab_3/screens/settings/edit_profile_screen.dart';
 import 'package:lab_3/screens/settings/settings_screen.dart';
+
+class _FakeLocationService implements LocationService {
+  final LocationSample? initialPosition;
+  final Stream<LocationSample> positionStream;
+  GpsPrecision? lastWatchPrecision;
+  int? lastWatchDistanceFilterMeters;
+  GpsPrecision? lastCurrentPrecision;
+
+  _FakeLocationService({
+    required this.initialPosition,
+    required this.positionStream,
+  });
+
+  @override
+  Future<LocationAccessStatus> ensurePermission({
+    bool requestIfDenied = true,
+  }) async => LocationAccessStatus.granted;
+
+  @override
+  Future<LocationSample?> getLastKnownPosition() async => initialPosition;
+
+  @override
+  Future<LocationSample?> getCurrentPosition({
+    GpsPrecision precision = GpsPrecision.highAccuracy,
+  }) async {
+    lastCurrentPrecision = precision;
+    return initialPosition;
+  }
+
+  @override
+  Stream<LocationSample> watchPosition({
+    int distanceFilterMeters = 2,
+    GpsPrecision precision = GpsPrecision.highAccuracy,
+  }) {
+    lastWatchDistanceFilterMeters = distanceFilterMeters;
+    lastWatchPrecision = precision;
+    return positionStream;
+  }
+
+  @override
+  Future<bool> openLocationSettings() async => true;
+
+  @override
+  Future<bool> openAppSettings() async => true;
+}
 
 class _FakeAuthRepository extends AuthRepository {
   bool signedIn = false;
@@ -88,6 +139,7 @@ Widget wrapWithProviders(
   ProfileProvider? profileProvider,
   GarageProvider? garageProvider,
   BikeDiaryProvider? bikeDiaryProvider,
+  MediaStorageProvider? mediaStorageProvider,
   Map<String, WidgetBuilder>? routes,
 }) {
   return MultiProvider(
@@ -113,6 +165,13 @@ Widget wrapWithProviders(
             )
           : ChangeNotifierProvider<BikeDiaryProvider>(
               create: (_) => BikeDiaryProvider(),
+            ),
+      mediaStorageProvider != null
+          ? ChangeNotifierProvider<MediaStorageProvider>.value(
+              value: mediaStorageProvider,
+            )
+          : ChangeNotifierProvider<MediaStorageProvider>(
+              create: (_) => MediaStorageProvider(),
             ),
     ],
     child: MaterialApp(
@@ -397,6 +456,8 @@ void main() {
     // Додавання сервісного запису ($45.00)
     await tester.tap(find.text('Add'));
     await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, '45.00');
+    await tester.pump();
     await tester.tap(find.text('Save & Reset Wear'));
     await tester.pumpAndSettle();
     expect(find.text(r'$160.00'), findsOneWidget);
@@ -713,9 +774,14 @@ void main() {
     await tester.tap(find.byIcon(Icons.layers_rounded));
     await tester.pumpAndSettle();
     expect(find.text('Marker Visibility'), findsOneWidget);
+    expect(find.text('All Markers'), findsOneWidget);
+    expect(find.text('Public Markers'), findsOneWidget);
+    expect(find.text('Private Markers'), findsOneWidget);
 
     // Режим 2: лишити тільки маркери
     await tester.tap(find.text('Markers Only'));
+    await tester.pump();
+    await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
     expect(find.byIcon(Icons.water_drop_rounded), findsOneWidget);
     expect(find.text('Water station • 0.8 km'), findsNothing);
@@ -725,6 +791,8 @@ void main() {
     await tester.tap(find.byIcon(Icons.layers_rounded));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Hide All'));
+    await tester.pump();
+    await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
     expect(find.byIcon(Icons.water_drop_rounded), findsNothing);
     expect(find.text('Water station • 0.8 km'), findsNothing);
@@ -734,10 +802,215 @@ void main() {
     await tester.tap(find.byIcon(Icons.layers_rounded));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Show All'));
+    await tester.pump();
+    await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
     expect(find.byIcon(Icons.water_drop_rounded), findsNWidgets(2));
     expect(find.text('Water station • 0.8 km'), findsOneWidget);
     expect(find.text('Add Marker'), findsOneWidget);
+  });
+
+  testWidgets('HomeScreen renders interactive FlutterMap, controls, and saves geo coordinates',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(wrapWithProviders(const HomeScreen()));
+
+    expect(find.byType(FlutterMap), findsOneWidget);
+    expect(find.byType(TileLayer), findsOneWidget);
+    expect(find.byType(MarkerLayer), findsOneWidget);
+    expect(find.text('© OpenStreetMap'), findsOneWidget);
+
+    final initialCamera = MapCamera.of(
+      tester.element(find.byType(TileLayer)),
+    );
+    expect(initialCamera.zoom, 14.0);
+
+    // Zoom in and out using map controls
+    await tester.tap(find.byIcon(Icons.add_rounded));
+    await tester.pumpAndSettle();
+    expect(
+      MapCamera.of(tester.element(find.byType(TileLayer))).zoom,
+      15.0,
+    );
+
+    await tester.tap(find.byIcon(Icons.remove_rounded));
+    await tester.pumpAndSettle();
+    expect(
+      MapCamera.of(tester.element(find.byType(TileLayer))).zoom,
+      14.0,
+    );
+
+    // Toggle dark/light map mode
+    await tester.tap(find.byIcon(Icons.light_mode_outlined));
+    await tester.pump();
+    expect(find.byIcon(Icons.dark_mode_outlined), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.dark_mode_outlined));
+    await tester.pump();
+    expect(find.byIcon(Icons.light_mode_outlined), findsOneWidget);
+
+    // Recenter resets camera to default location & zoom
+    await tester.tap(find.byIcon(Icons.add_rounded));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.filter_center_focus_rounded));
+    await tester.pumpAndSettle();
+    final recentered = MapCamera.of(tester.element(find.byType(TileLayer)));
+    expect(recentered.zoom, 14.0);
+    expect(recentered.center.latitude, closeTo(47.6395, 0.0001));
+    expect(recentered.center.longitude, closeTo(-122.3365, 0.0001));
+
+    // Place marker on real map and verify saved lat/lng & coordinates badge
+    await tester.tap(find.text('Add Marker'));
+    await tester.pump();
+    await tester.tapAt(const Offset(400, 180));
+    await tester.pumpAndSettle();
+
+    expect(find.text('New Map Marker'), findsOneWidget);
+    expect(find.text('DISTANCE FROM YOU'), findsOneWidget);
+    expect(find.text('DISTANCE (KM)'), findsNothing);
+    // Only Title and Notes fields are editable; distance is auto-calculated
+    expect(find.byType(TextFormField), findsNWidgets(2));
+    expect(find.byIcon(Icons.my_location_rounded), findsOneWidget);
+
+    await tester.enterText(find.byType(TextFormField).at(0), 'Geo Viewpoint');
+    await tester.ensureVisible(find.text('Save Marker'));
+    await tester.tap(find.text('Save Marker'));
+    await tester.pumpAndSettle();
+
+    final created = BikeDiaryStore.instance.markers.last;
+    expect(created.title, 'Geo Viewpoint');
+    expect(created.hasCoordinates, isTrue);
+    expect(created.latitude, isNot(0.0));
+    expect(created.longitude, isNot(0.0));
+    expect(created.distanceKm, greaterThan(0.0));
+  });
+
+  testWidgets('HomeScreen tracks real-time user location and movement updates',
+      (WidgetTester tester) async {
+    final locationController = StreamController<LocationSample>.broadcast();
+    addTearDown(locationController.close);
+
+    final fakeLocationService = _FakeLocationService(
+      initialPosition: LocationSample(
+        latitude: 49.8397,
+        longitude: 24.0297,
+        accuracyMeters: 15.0,
+        timestamp: DateTime(2026, 12, 12, 12, 0),
+      ),
+      positionStream: locationController.stream,
+    );
+
+    // Seed a real-coordinate marker in Lviv before building HomeScreen
+    BikeDiaryStore.instance.addMarker(
+      title: 'Lviv Fountain',
+      type: MapMarkerType.water,
+      latitude: 49.8490,
+      longitude: 24.0385,
+      xFraction: 0.5,
+      yFraction: 0.4,
+      distanceKm: 99.9, // Should be ignored in favor of real user distance
+    );
+
+    await tester.pumpWidget(
+      wrapWithProviders(HomeScreen(locationService: fakeLocationService)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Lviv Fountain • 1.2 km'), findsOneWidget);
+
+    // Camera centers on real GPS location and shows accuracy halo
+    var camera = MapCamera.of(tester.element(find.byType(TileLayer)));
+    expect(camera.center.latitude, closeTo(49.8397, 0.0001));
+    expect(camera.center.longitude, closeTo(24.0297, 0.0001));
+    expect(find.byType(CircleLayer), findsOneWidget);
+
+    // Emit movement -> dot & camera follow the user, and marker distance shrinks
+    locationController.add(
+      LocationSample(
+        latitude: 49.8425,
+        longitude: 24.0340,
+        accuracyMeters: 12.0,
+        timestamp: DateTime(2026, 12, 12, 12, 1),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Lviv Fountain • 0.8 km'), findsOneWidget);
+
+    camera = MapCamera.of(tester.element(find.byType(TileLayer)));
+    expect(camera.center.latitude, closeTo(49.8425, 0.0001));
+    expect(camera.center.longitude, closeTo(24.0340, 0.0001));
+
+    var userMarker = tester
+        .widget<MarkerLayer>(find.byType(MarkerLayer))
+        .markers
+        .firstWhere((m) => m.key == const ValueKey('user-location-marker'));
+    expect(userMarker.point.latitude, closeTo(49.8425, 0.0001));
+    expect(userMarker.point.longitude, closeTo(24.0340, 0.0001));
+
+    // Manual drag pauses camera follow, while the user dot still moves
+    await tester.dragFrom(const Offset(400, 220), const Offset(120, 60));
+    await tester.pumpAndSettle();
+
+    locationController.add(
+      LocationSample(
+        latitude: 49.8460,
+        longitude: 24.0385,
+        accuracyMeters: 10.0,
+        timestamp: DateTime(2026, 12, 12, 12, 2),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    userMarker = tester
+        .widget<MarkerLayer>(find.byType(MarkerLayer))
+        .markers
+        .firstWhere((m) => m.key == const ValueKey('user-location-marker'));
+    expect(userMarker.point.latitude, closeTo(49.8460, 0.0001));
+    expect(userMarker.point.longitude, closeTo(24.0385, 0.0001));
+    expect(find.text('Lviv Fountain • 0.3 km'), findsOneWidget);
+
+    // Tapping chip opens read-only auto-calculated distance inside MarkerFormSheet
+    await tester.ensureVisible(find.text('Lviv Fountain • 0.3 km'));
+    await tester.tap(find.text('Lviv Fountain • 0.3 km'));
+    await tester.pumpAndSettle();
+    expect(find.text('DISTANCE FROM YOU'), findsOneWidget);
+    expect(find.text('0.3 km'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
+
+    // Tapping focus button recenters back on the moved user dot
+    await tester.tap(find.byIcon(Icons.filter_center_focus_rounded));
+    await tester.pumpAndSettle();
+    camera = MapCamera.of(tester.element(find.byType(TileLayer)));
+    expect(camera.center.latitude, closeTo(49.8460, 0.0001));
+    expect(camera.center.longitude, closeTo(24.0385, 0.0001));
+
+    // Start tracking and move ~0.9 km -> draws PolylineLayer and saves real distance & routePoints
+    await tester.tap(find.text('Start Tracking'));
+    await tester.pump();
+    locationController.add(
+      LocationSample(
+        latitude: 49.8540,
+        longitude: 24.0410,
+        accuracyMeters: 10.0,
+        timestamp: DateTime(2026, 12, 12, 12, 3),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(PolylineLayer), findsOneWidget);
+
+    await tester.tap(find.text('Stop Tracking'));
+    await tester.pumpAndSettle();
+    expect(find.text('Save Recorded Trip'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextFormField).at(0), 'GPS Lviv Ride');
+    await tester.ensureVisible(find.text('Save Trip'));
+    await tester.tap(find.text('Save Trip'));
+    await tester.pumpAndSettle();
+
+    final savedTrip = BikeDiaryStore.instance.trips.first;
+    expect(savedTrip.title, 'GPS Lviv Ride');
+    expect(savedTrip.distanceKm, greaterThanOrEqualTo(0.8));
+    expect(savedTrip.routePoints.length, 2);
   });
 
   testWidgets('SettingsScreen, EditProfileScreen and LocalStorageService update profile & preferences via ProfileProvider',
@@ -813,5 +1086,456 @@ void main() {
     await tester.pumpWidget(wrapWithProviders(const ChangePasswordScreen()));
     expect(find.text('Change Password'), findsOneWidget);
     expect(find.text('Update Password'), findsOneWidget);
+  });
+
+  test('ProfileProvider converts distance, speed, weight, elevation, and km-based components accurately',
+      () async {
+    final profile = ProfileProvider(authRepository: _FakeAuthRepository());
+    expect(profile.useMiles, isFalse);
+    expect(profile.distanceUnit, 'km');
+    expect(profile.speedUnit, 'km/h');
+    expect(profile.weightUnit, 'kg');
+    expect(profile.elevationUnit, 'm');
+    expect(profile.convertDistance(100), 100);
+    expect(profile.formatComponentUnit('hours'), 'hours');
+
+    await profile.setUseMiles(true);
+    expect(profile.distanceUnit, 'mi');
+    expect(profile.speedUnit, 'mph');
+    expect(profile.weightUnit, 'lbs');
+    expect(profile.elevationUnit, 'ft');
+    expect(profile.convertDistance(100), closeTo(62.1371, 0.001));
+    expect(profile.toMetricDistance(profile.convertDistance(42.5)), closeTo(42.5, 0.001));
+    expect(profile.convertSpeed(30), closeTo(18.64113, 0.001));
+    expect(profile.toMetricSpeed(profile.convertSpeed(30)), closeTo(30, 0.001));
+    expect(profile.convertWeight(10), closeTo(22.0462, 0.001));
+    expect(profile.toMetricWeight(profile.convertWeight(13.8)), closeTo(13.8, 0.001));
+    expect(profile.convertElevation(100), closeTo(328.084, 0.001));
+    expect(profile.toMetricElevation(profile.convertElevation(290)), closeTo(290, 0.01));
+    expect(profile.formatComponentUnit('km'), 'mi');
+    expect(profile.formatComponentUnit('hours'), 'hours');
+    expect(profile.convertComponentValue(50, 'hours'), 50);
+    expect(profile.toMetricComponentValue(50, 'hours'), 50);
+    expect(profile.convertComponentValue(1000, 'km'), closeTo(621.371, 0.01));
+  });
+
+  testWidgets('Imperial mode converts units across Map, Garage, Bike Health, Diary, and forms',
+      (WidgetTester tester) async {
+    final profileProvider =
+        ProfileProvider(authRepository: _FakeAuthRepository());
+    await profileProvider.setUseMiles(true);
+
+    // 1. SettingsScreen displays Measurement units cleanly on narrow screens
+    tester.view.physicalSize = const Size(360, 760);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      wrapWithProviders(
+        const SettingsScreen(),
+        profileProvider: profileProvider,
+      ),
+    );
+    expect(find.text('Measurement units'), findsOneWidget);
+    expect(find.text('Imperial • mi, lbs'), findsOneWidget);
+
+    // Reset to larger test viewport for scrolling complex screens cleanly
+    tester.view.physicalSize = const Size(800, 1200);
+
+    // 2. HomeScreen shows marker distances & active bike picker in miles
+    await tester.pumpWidget(
+      wrapWithProviders(
+        const HomeScreen(),
+        profileProvider: profileProvider,
+      ),
+    );
+    expect(find.text('Water station • 0.5 mi'), findsOneWidget);
+    expect(find.text('Repair shop • 0.7 mi'), findsOneWidget);
+    expect(find.textContaining('km'), findsNothing);
+
+    await tester.tap(find.text('Water station • 0.5 mi'));
+    await tester.pumpAndSettle();
+    expect(find.text('0.5 mi'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
+
+    // 3. GarageScreen & BikeHealthScreen show miles on all components
+    await tester.pumpWidget(
+      wrapWithProviders(
+        const GarageScreen(),
+        profileProvider: profileProvider,
+      ),
+    );
+    expect(find.textContaining('mi'), findsWidgets);
+    expect(find.textContaining('km'), findsNothing);
+
+    final activeBike = BikeDiaryStore.instance.bikes.first;
+    await tester.pumpWidget(
+      wrapWithProviders(
+        BikeHealthScreen(bikeId: activeBike.id),
+        profileProvider: profileProvider,
+      ),
+    );
+    expect(find.text('87 / 932 mi'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('559 / 621 mi'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('559 / 621 mi'), findsOneWidget);
+
+    // 4. EditBikeScreen shows WEIGHT IN LBS + mi, and converts edits back to metric
+    await tester.pumpWidget(
+      wrapWithProviders(
+        EditBikeScreen(bikeId: activeBike.id),
+        profileProvider: profileProvider,
+      ),
+    );
+    expect(find.text('WEIGHT IN LBS'), findsOneWidget);
+    expect(find.textContaining('lbs'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).at(1), '22.0');
+    await tester.enterText(find.byType(TextField).at(2), '1000 mi');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    final updatedBike = BikeDiaryStore.instance.getBikeById(activeBike.id)!;
+    expect(updatedBike.weightKg, closeTo(22.0 / 2.20462, 0.05));
+    expect(updatedBike.mileageKm, closeTo(1000 / 0.621371, 0.5));
+
+    // 5. RideDiaryScreen & TripDetailsScreen display mi, mph, ft and edit in Imperial
+    await tester.pumpWidget(
+      wrapWithProviders(
+        const RideDiaryScreen(),
+        profileProvider: profileProvider,
+      ),
+    );
+    expect(find.text('59.3 mi · 4h 26m'), findsOneWidget);
+    expect(find.text('20.3 mi'), findsOneWidget);
+    expect(find.textContaining('km'), findsNothing);
+
+    final firstTrip = BikeDiaryStore.instance.trips.first;
+    await tester.pumpWidget(
+      wrapWithProviders(
+        TripDetailsScreen(tripId: firstTrip.id),
+        profileProvider: profileProvider,
+      ),
+    );
+    expect(find.text('20.3 mi'), findsOneWidget);
+    expect(find.text('13.9 mph'), findsOneWidget);
+    expect(find.text('26.0 mph'), findsOneWidget);
+    expect(find.text('1260 ft'), findsOneWidget);
+
+    await tester.tap(find.text('Edit').first);
+    await tester.pumpAndSettle();
+    expect(find.text('DISTANCE (MI)'), findsOneWidget);
+    expect(find.text('AVG SPEED (MPH)'), findsOneWidget);
+    expect(find.text('ELEVATION (FT)'), findsOneWidget);
+    await tester.enterText(find.byType(TextFormField).at(2), '10.0');
+    await tester.enterText(find.byType(TextFormField).at(5), '1000');
+    await tester.ensureVisible(find.text('Save Trip Changes'));
+    await tester.tap(find.text('Save Trip Changes'));
+    await tester.pumpAndSettle();
+
+    final updatedTrip = BikeDiaryStore.instance.trips.first;
+    expect(updatedTrip.distanceKm, closeTo(10.0 / 0.621371, 0.05));
+    expect(updatedTrip.elevationGainM, closeTo(1000 / 3.28084, 2));
+  });
+
+  testWidgets('GPS precision options persist and reconfigure HomeScreen LocationService',
+      (WidgetTester tester) async {
+    final profileProvider =
+        ProfileProvider(authRepository: _FakeAuthRepository());
+    final controller = StreamController<LocationSample>.broadcast();
+    addTearDown(controller.close);
+    final fakeLocationService = _FakeLocationService(
+      initialPosition: LocationSample(
+        latitude: 49.8397,
+        longitude: 24.0297,
+        timestamp: DateTime(2026, 12, 12, 12, 0),
+      ),
+      positionStream: controller.stream,
+    );
+
+    // 1. SettingsScreen allows selecting High accuracy / Balanced / Battery saver
+    await tester.pumpWidget(
+      wrapWithProviders(
+        const SettingsScreen(),
+        profileProvider: profileProvider,
+      ),
+    );
+    expect(find.text('GPS precision'), findsOneWidget);
+    expect(find.text('High accuracy'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('GPS precision'));
+    await tester.tap(find.text('GPS precision'));
+    await tester.pumpAndSettle();
+    expect(find.text('Select GPS Precision'), findsOneWidget);
+    expect(find.text('Balanced'), findsOneWidget);
+    expect(find.text('Battery saver'), findsOneWidget);
+
+    await tester.tap(find.text('Balanced'));
+    await tester.pumpAndSettle();
+    expect(profileProvider.gpsPrecision, GpsPrecision.balanced);
+    expect(
+      await LocalStorageService.instance.loadGpsPrecision(),
+      GpsPrecision.balanced,
+    );
+    expect(find.text('Balanced'), findsOneWidget);
+
+    // 2. HomeScreen reads active GPS precision and updates stream on change
+    await tester.pumpWidget(
+      wrapWithProviders(
+        HomeScreen(locationService: fakeLocationService),
+        profileProvider: profileProvider,
+      ),
+    );
+    await tester.pump();
+    expect(fakeLocationService.lastCurrentPrecision, GpsPrecision.balanced);
+    expect(fakeLocationService.lastWatchPrecision, GpsPrecision.balanced);
+    expect(fakeLocationService.lastWatchDistanceFilterMeters, 10);
+
+    await profileProvider.setGpsPrecision(GpsPrecision.batterySaver);
+    await tester.pump();
+    expect(fakeLocationService.lastWatchPrecision, GpsPrecision.batterySaver);
+    expect(fakeLocationService.lastWatchDistanceFilterMeters, 30);
+  });
+
+  testWidgets('Ukrainian localization switches UI across Settings, Home, Garage, Diary, and Auth',
+      (WidgetTester tester) async {
+    final profileProvider =
+        ProfileProvider(authRepository: _FakeAuthRepository());
+
+    // Verify Measurement units tile fits cleanly on narrow (320px) screens
+    tester.view.physicalSize = const Size(320, 740);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      wrapWithProviders(
+        const SettingsScreen(),
+        profileProvider: profileProvider,
+      ),
+    );
+    expect(find.text('Measurement units'), findsOneWidget);
+
+    // Switch language to Українська via SettingsScreen
+    tester.view.physicalSize = const Size(800, 1200);
+    await tester.ensureVisible(find.text('App language'));
+    await tester.tap(find.text('App language'));
+    await tester.pumpAndSettle();
+    expect(find.text('Select Language'), findsOneWidget);
+    await tester.tap(find.text('Українська'));
+    await tester.pumpAndSettle();
+
+    expect(profileProvider.localeCode, 'uk');
+    expect(await LocalStorageService.instance.loadLocaleCode(), 'uk');
+    expect(find.text('Налаштування'), findsWidgets);
+    expect(find.text('Одиниці виміру'), findsOneWidget);
+    expect(find.text('Метрична • км, кг'), findsOneWidget);
+    expect(find.text('Точність GPS'), findsOneWidget);
+    expect(find.text('Висока точність'), findsOneWidget);
+    expect(find.text('Мова додатка'), findsOneWidget);
+    expect(find.text('Вийти'), findsOneWidget);
+
+    // Verify GPS Precision sheet labels in Ukrainian
+    await tester.ensureVisible(find.text('Точність GPS'));
+    await tester.tap(find.text('Точність GPS'));
+    await tester.pumpAndSettle();
+    expect(find.text('Оберіть точність GPS'), findsOneWidget);
+    expect(find.text('Збалансований'), findsOneWidget);
+    expect(find.text('Економія заряду'), findsOneWidget);
+    await tester.tap(find.text('Збалансований'));
+    await tester.pumpAndSettle();
+
+    // Verify HomeScreen & BottomNav in Ukrainian
+    await tester.pumpWidget(
+      wrapWithProviders(
+        const HomeScreen(),
+        profileProvider: profileProvider,
+      ),
+    );
+    expect(find.text('Готовий до поїздки'), findsOneWidget);
+    expect(find.text('Додати маркер'), findsOneWidget);
+    expect(find.text('Почати трекінг'), findsOneWidget);
+    expect(find.text('Гараж'), findsOneWidget);
+    expect(find.text('Мапа'), findsOneWidget);
+    expect(find.text('Щоденник'), findsOneWidget);
+    expect(find.text('Налаштування'), findsOneWidget);
+
+    // Verify Garage & BikeHealth in Ukrainian (with км / год)
+    await tester.pumpWidget(
+      wrapWithProviders(
+        const GarageScreen(),
+        profileProvider: profileProvider,
+      ),
+    );
+    expect(find.text('Мої велосипеди'), findsOneWidget);
+    expect(find.textContaining('км'), findsWidgets);
+
+    final bike = BikeDiaryStore.instance.bikes.first;
+    await tester.pumpWidget(
+      wrapWithProviders(
+        BikeHealthScreen(bikeId: bike.id),
+        profileProvider: profileProvider,
+      ),
+    );
+    expect(find.text('Стан і характеристики'), findsOneWidget);
+    expect(find.text('140 / 1,500 км'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('900 / 1,000 км'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('900 / 1,000 км'), findsOneWidget);
+
+    // Verify RideDiaryScreen & LoginScreen in Ukrainian
+    await tester.pumpWidget(
+      wrapWithProviders(
+        const RideDiaryScreen(),
+        profileProvider: profileProvider,
+      ),
+    );
+    expect(find.text('Щоденник поїздок'), findsOneWidget);
+    expect(find.text('УСЬОГО ЗА ВЕРЕСЕНЬ'), findsOneWidget);
+    expect(find.text('95.5 км · 4h 26m'), findsOneWidget);
+
+    await tester.pumpWidget(
+      wrapWithProviders(
+        const LoginScreen(),
+        profileProvider: profileProvider,
+      ),
+    );
+    expect(find.text('Увійти'), findsOneWidget);
+    await tester.tap(find.text('Увійти'));
+    await tester.pump();
+    expect(find.text('Введіть електронну пошту'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Add forms start with empty fields and all component limits use distance',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    BikeDiaryStore.instance.resetToInitialData();
+
+    // Verify all seeded components on every bike use distance units (no 'hours')
+    final seededComponents =
+        BikeDiaryStore.instance.bikes.expand((b) => b.components).toList();
+    expect(seededComponents, isNotEmpty);
+    expect(seededComponents.every((c) => c.unit == 'km'), isTrue);
+    final seededFork =
+        seededComponents.firstWhere((c) => c.name == 'Suspension Fork');
+    expect(seededFork.currentUsage, 900);
+    expect(seededFork.limit, 1000);
+
+    // Verify AddBikeScreen starts with all TextFields empty
+    await tester.pumpWidget(wrapWithProviders(const AddBikeScreen()));
+    for (final widget in tester.widgetList<TextField>(find.byType(TextField))) {
+      expect(widget.controller?.text ?? '', isEmpty);
+    }
+
+    // Save a bike leaving optional mileage/weight/limit fields empty
+    await tester.enterText(find.byType(TextField).at(0), 'Canyon');
+    await tester.enterText(find.byType(TextField).at(1), 'Grizl');
+    await tester.ensureVisible(find.text('Save Bicycle & Components'));
+    await tester.tap(find.text('Save Bicycle & Components'));
+    await tester.pumpAndSettle();
+
+    final createdBike = BikeDiaryStore.instance.bikes
+        .firstWhere((b) => b.fullName == 'Canyon Grizl');
+    expect(createdBike.mileageKm, 0);
+    expect(createdBike.components, isNotEmpty);
+    expect(createdBike.components.every((c) => c.unit == 'km'), isTrue);
+
+    // Verify TrackedComponentsSheet starts with all TextFields empty
+    await tester.pumpWidget(
+      wrapWithProviders(const Scaffold(body: TrackedComponentsSheet())),
+    );
+    for (final widget in tester.widgetList<TextField>(find.byType(TextField))) {
+      expect(widget.controller?.text ?? '', isEmpty);
+    }
+
+    // Verify NewMaintenanceEntryScreen starts with all TextFields empty
+    await tester.pumpWidget(
+      wrapWithProviders(const NewMaintenanceEntryScreen()),
+    );
+    for (final widget in tester.widgetList<TextField>(find.byType(TextField))) {
+      expect(widget.controller?.text ?? '', isEmpty);
+    }
+  });
+
+  testWidgets(
+      'ServiceLogScreen renders new entries on narrow screens without card overflow',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    BikeDiaryStore.instance.resetToInitialData();
+    final profileProvider =
+        ProfileProvider(authRepository: _FakeAuthRepository());
+
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      wrapWithProviders(
+        const ServiceLogScreen(),
+        profileProvider: profileProvider,
+      ),
+    );
+
+    // Add a new maintenance entry (creates a full-year dateLabel like "Dec 13, 2026")
+    await tester.tap(find.text('Add'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, '100.00');
+    await tester.pump();
+    await tester.tap(find.text('Save & Reset Wear'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Recent service (4)'), findsOneWidget);
+    expect(find.text('Reset to 100%'), findsAtLeastNWidgets(1));
+
+    // Verify ultra-narrow width + Ukrainian badge wraps safely with zero overflow
+    tester.view.physicalSize = const Size(320, 740);
+    await profileProvider.setLocaleCode('uk');
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Скинуто до 100%'), findsAtLeastNWidgets(1));
+  });
+
+  testWidgets('AppConfig switches dev and prod environments across UI',
+      (WidgetTester tester) async {
+    addTearDown(AppConfig.resetForTest);
+
+    expect(AppConfig.fromName('dev').isDev, isTrue);
+    expect(AppConfig.fromName('prod').isProd, isTrue);
+
+    AppConfig.configure(AppConfig.dev);
+    await tester.pumpWidget(const BikeDiaryApp(config: AppConfig.dev));
+    expect(find.byType(Banner), findsOneWidget);
+    expect(find.text('DEV · v1.0.0-dev'), findsOneWidget);
+
+    await tester.pumpWidget(wrapWithProviders(const SettingsScreen()));
+    await tester.ensureVisible(
+      find.text('Bike Diary Dev · v1.0.0-dev · Development (dev)'),
+    );
+    expect(
+      find.text('Bike Diary Dev · v1.0.0-dev · Development (dev)'),
+      findsOneWidget,
+    );
+
+    AppConfig.configure(AppConfig.prod);
+    await tester.pumpWidget(const BikeDiaryApp(config: AppConfig.prod));
+    expect(find.byType(Banner), findsNothing);
+    expect(find.text('DEV · v1.0.0-dev'), findsNothing);
+
+    await tester.pumpWidget(wrapWithProviders(const SettingsScreen()));
+    await tester.ensureVisible(
+      find.text('Bike Diary · v1.0.0 · Production (prod)'),
+    );
+    expect(
+      find.text('Bike Diary · v1.0.0 · Production (prod)'),
+      findsOneWidget,
+    );
   });
 }

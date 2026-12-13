@@ -1,10 +1,15 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/utils/validators.dart';
 import '../../core/widgets/custom_text_field.dart';
+import '../../core/widgets/media_picker_sheet.dart';
 import '../../core/widgets/primary_button.dart';
+import '../../core/widgets/sync_error_banner.dart';
+import '../../l10n/app_localizations.dart';
+import '../../providers/media_storage_provider.dart';
 import '../../providers/profile_provider.dart';
 import 'settings_screen.dart';
 
@@ -98,19 +103,26 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     if (!mounted) return;
 
     if (success) {
+      final l10n = context.l10nRead;
       widget.onProfileUpdated?.call(updatedName, updatedEmail);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Profile successfully updated!'),
+        SnackBar(
+          content: Text(
+            l10n.tr('Profile successfully updated!', 'Профіль успішно оновлено!'),
+          ),
           backgroundColor: Colors.green,
         ),
       );
       _onGoBack();
     } else {
+      final l10n = context.l10nRead;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Error updating profile: ${profile.errorMessage ?? 'Unknown error'}',
+            l10n.tr(
+              'Error updating profile: ${profile.errorMessage ?? 'Unknown error'}',
+              'Помилка оновлення профілю: ${profile.errorMessage ?? 'Невідома помилка'}',
+            ),
           ),
           backgroundColor: Colors.red,
         ),
@@ -118,10 +130,46 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     }
   }
 
+  Future<void> _pickAndUploadAvatar() async {
+    final l10n = context.l10nRead;
+    final picked = await pickImageFromGalleryOrCamera(
+      context,
+      title: l10n.tr('Update Profile Photo', 'Оновити фото профілю'),
+    );
+    if (picked == null || !mounted) return;
+
+    final storage = context.read<MediaStorageProvider>();
+    final uploadedUrl = await storage.uploadAvatar(file: File(picked.path));
+    if (!mounted) return;
+
+    if (uploadedUrl != null) {
+      setState(() {
+        _photoUrlController.text = uploadedUrl;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFF193822),
+          content: Text(
+            l10n.tr(
+              'Avatar uploaded to Supabase Storage',
+              'Аватар завантажено в Supabase Storage',
+            ),
+            style: const TextStyle(color: Colors.white),
+          ),
+        ),
+      );
+    } else {
+      showMutationErrorSnackBar(context, storage.errorMessage);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final photoUrl = _photoUrlController.text.trim();
     final isLoading = context.watch<ProfileProvider>().isLoading;
+    final mediaStorage = context.watch<MediaStorageProvider>();
+    final isUploading = mediaStorage.isUploading;
 
     return PopScope(
       canPop: false,
@@ -154,9 +202,9 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                 ),
               ),
             ),
-            title: const Text(
-              'Edit Profile',
-              style: TextStyle(
+            title: Text(
+              l10n.tr('Edit Profile', 'Редагувати профіль'),
+              style: const TextStyle(
                 color: AppColors.textPrimary,
                 fontSize: 20,
                 fontWeight: FontWeight.bold,
@@ -169,66 +217,104 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  // Аватар з попереднім переглядом фото
+                  // Аватар з попереднім переглядом фото та завантаженням у Firebase Storage
                   Center(
-                    child: Stack(
-                      children: [
-                        Container(
-                          width: 90,
-                          height: 90,
-                          decoration: BoxDecoration(
-                            color: AppColors.primary,
-                            shape: BoxShape.circle,
-                            image: photoUrl.startsWith('http')
-                                ? DecorationImage(
-                                    image: NetworkImage(photoUrl),
-                                    fit: BoxFit.cover,
-                                    onError: (_, _) {},
-                                  )
-                                : null,
-                          ),
-                          child: !photoUrl.startsWith('http')
-                              ? Center(
-                                  child: Text(
-                                    _getInitials(_nameController.text),
-                                    style: const TextStyle(
-                                      color: Colors.black,
-                                      fontSize: 32,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                )
-                              : null,
-                        ),
-                        Positioned(
-                          right: 0,
-                          bottom: 0,
-                          child: Container(
-                            padding: const EdgeInsets.all(6),
+                    child: GestureDetector(
+                      onTap: isUploading ? null : _pickAndUploadAvatar,
+                      child: Stack(
+                        children: [
+                          Container(
+                            width: 90,
+                            height: 90,
                             decoration: BoxDecoration(
-                              color: const Color(0xFF1A281E),
+                              color: AppColors.primary,
                               shape: BoxShape.circle,
-                              border: Border.all(
+                              image: photoUrl.startsWith('http')
+                                  ? DecorationImage(
+                                      image: NetworkImage(photoUrl),
+                                      fit: BoxFit.cover,
+                                      onError: (_, _) {},
+                                    )
+                                  : null,
+                            ),
+                            child: isUploading
+                                ? const Center(
+                                    child: CircularProgressIndicator(
+                                      color: Colors.black,
+                                      strokeWidth: 2.5,
+                                    ),
+                                  )
+                                : (!photoUrl.startsWith('http')
+                                    ? Center(
+                                        child: Text(
+                                          _getInitials(_nameController.text),
+                                          style: const TextStyle(
+                                            color: Colors.black,
+                                            fontSize: 32,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      )
+                                    : null),
+                          ),
+                          Positioned(
+                            right: 0,
+                            bottom: 0,
+                            child: Container(
+                              padding: const EdgeInsets.all(6),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF1A281E),
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: AppColors.primary,
+                                  width: 1.5,
+                                ),
+                              ),
+                              child: const Icon(
+                                Icons.camera_alt_rounded,
                                 color: AppColors.primary,
-                                width: 1.5,
+                                size: 16,
                               ),
                             ),
-                            child: const Icon(
-                              Icons.camera_alt_rounded,
-                              color: AppColors.primary,
-                              size: 16,
-                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
+                  TextButton.icon(
+                    onPressed: isUploading ? null : _pickAndUploadAvatar,
+                    icon: const Icon(
+                      Icons.cloud_upload_outlined,
+                      size: 16,
+                      color: AppColors.primary,
+                    ),
+                    label: Text(
+                      isUploading
+                          ? l10n.tr(
+                              'Uploading ${(mediaStorage.progress * 100).round()}%...',
+                              'Завантаження ${(mediaStorage.progress * 100).round()}%...',
+                            )
+                          : l10n.tr(
+                              'Upload Photo from Device',
+                              'Завантажити фото з пристрою',
+                            ),
+                      style: const TextStyle(
+                        color: AppColors.primary,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
 
                   // Швидкий вибір готового аватара з HTTPS-посилань
-                  const Text(
-                    'Select Preset Avatar:',
-                    style: TextStyle(
+                  Text(
+                    l10n.tr(
+                      'Select Preset Avatar:',
+                      'Оберіть готовий аватар:',
+                    ),
+                    style: const TextStyle(
                       color: AppColors.textSecondary,
                       fontSize: 13,
                       fontWeight: FontWeight.w500,
@@ -274,29 +360,35 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                     child: Column(
                       children: [
                         CustomTextField(
-                          label: 'FULL NAME',
+                          label: l10n.tr('FULL NAME', 'ПОВНЕ ІМ’Я'),
                           controller: _nameController,
                           prefixIcon: Icons.person_outline_rounded,
-                          validator: Validators.validateName,
+                          validator: (v) =>
+                              Validators.validateName(v, isUk: l10n.isUk),
                           onChanged: (val) => setState(() {}),
                         ),
                         const SizedBox(height: 14),
 
                         CustomTextField(
-                          label: 'EMAIL',
+                          label: l10n.tr('EMAIL', 'ЕЛ. ПОШТА'),
                           controller: _emailController,
                           prefixIcon: Icons.mail_outline_rounded,
                           keyboardType: TextInputType.emailAddress,
-                          validator: Validators.validateEmail,
+                          validator: (v) =>
+                              Validators.validateEmail(v, isUk: l10n.isUk),
                         ),
                         const SizedBox(height: 14),
 
                         // Поле для власного HTTPS URL зображення з інтерактивним оновленням
                         CustomTextField(
-                          label: 'AVATAR HTTPS URL',
+                          label: l10n.tr(
+                            'AVATAR HTTPS URL',
+                            'HTTPS-ПОСИЛАННЯ НА АВАТАР',
+                          ),
                           controller: _photoUrlController,
                           prefixIcon: Icons.link_rounded,
-                          validator: Validators.validateAvatarUrl,
+                          validator: (v) =>
+                              Validators.validateAvatarUrl(v, isUk: l10n.isUk),
                           onChanged: (val) => setState(() {}),
                         ),
                       ],
@@ -308,7 +400,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                   isLoading
                       ? const CircularProgressIndicator(color: AppColors.primary)
                       : PrimaryButton(
-                          text: 'Save Changes',
+                          text: l10n.saveChanges,
                           icon: Icons.check_circle_outline_rounded,
                           onPressed: _handleSaveProfile,
                         ),

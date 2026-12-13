@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/primary_button.dart';
+import '../../core/widgets/sync_error_banner.dart';
+import '../../l10n/app_localizations.dart';
 import '../../models/bike_diary_models.dart';
 import '../../providers/garage_provider.dart';
+import '../../providers/profile_provider.dart';
 
 /// Модальне вікно керування відстежуваними компонентами (Create / Toggle / Delete Components)
 class TrackedComponentsSheet extends StatefulWidget {
@@ -36,16 +39,13 @@ class TrackedComponentsSheet extends StatefulWidget {
 
 class _TrackedComponentsSheetState extends State<TrackedComponentsSheet> {
   final TextEditingController _customNameController = TextEditingController();
-  final TextEditingController _lifespanController =
-      TextEditingController(text: '0');
+  final TextEditingController _lifespanController = TextEditingController();
 
   late String _bikeId;
   late String _bikeName;
   late List<BikeComponent> _items;
 
-  bool get _canAddCustomPart =>
-      _customNameController.text.trim().isNotEmpty &&
-      _lifespanController.text.trim().isNotEmpty;
+  bool get _canAddCustomPart => _customNameController.text.trim().isNotEmpty;
 
   @override
   void initState() {
@@ -75,11 +75,14 @@ class _TrackedComponentsSheetState extends State<TrackedComponentsSheet> {
     final name = _customNameController.text.trim();
     if (name.isEmpty) return;
 
+    final profile = context.maybeReadProfile();
     final rawLimit = double.tryParse(
           _lifespanController.text.replaceAll(',', '').trim(),
         ) ??
         0;
-    final effectiveLimit = rawLimit > 0 ? rawLimit : 2000.0;
+    final effectiveLimit = rawLimit > 0
+        ? (profile?.toMetricComponentValue(rawLimit, 'km') ?? rawLimit)
+        : 2000.0;
 
     setState(() {
       _items.add(
@@ -96,22 +99,29 @@ class _TrackedComponentsSheetState extends State<TrackedComponentsSheet> {
         ),
       );
       _customNameController.clear();
-      _lifespanController.text = '0';
+      _lifespanController.clear();
     });
   }
 
-  void _saveAndClose() {
+  Future<void> _saveAndClose() async {
     if (_bikeId.isNotEmpty) {
-      context.read<GarageProvider>().updateTrackedComponents(
+      final provider = context.read<GarageProvider>();
+      final ok = await provider.updateTrackedComponents(
         bikeId: _bikeId,
         updatedComponents: _items,
       );
+      if (!mounted) return;
+      if (!ok) {
+        showMutationErrorSnackBar(context, provider.mutationError);
+        return;
+      }
     }
-    Navigator.of(context).pop();
+    if (mounted) Navigator.of(context).pop();
   }
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
 
     return SafeArea(
@@ -136,9 +146,9 @@ class _TrackedComponentsSheetState extends State<TrackedComponentsSheet> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text(
-                  'Tracked Components',
-                  style: TextStyle(
+                Text(
+                  l10n.tr('Tracked Components', 'Компоненти для відстеження'),
+                  style: const TextStyle(
                     color: Colors.white,
                     fontSize: 21,
                     fontWeight: FontWeight.bold,
@@ -161,7 +171,10 @@ class _TrackedComponentsSheetState extends State<TrackedComponentsSheet> {
             ),
             const SizedBox(height: 6),
             Text(
-              'Select which parts to monitor on $_bikeName or add custom components.',
+              l10n.tr(
+                'Select which parts to monitor on $_bikeName or add custom components.',
+                'Оберіть деталі для моніторингу на $_bikeName або додайте власні.',
+              ),
               style: const TextStyle(
                 color: AppColors.textSecondary,
                 fontSize: 13,
@@ -171,9 +184,9 @@ class _TrackedComponentsSheetState extends State<TrackedComponentsSheet> {
             const SizedBox(height: 16),
             _buildComponentsList(),
             const SizedBox(height: 18),
-            const Text(
-              'Add Custom Component',
-              style: TextStyle(
+            Text(
+              l10n.tr('Add Custom Component', 'Додати власний компонент'),
+              style: const TextStyle(
                 color: Colors.white,
                 fontSize: 15.5,
                 fontWeight: FontWeight.bold,
@@ -187,7 +200,8 @@ class _TrackedComponentsSheetState extends State<TrackedComponentsSheet> {
             _buildAddCustomPartButton(),
             const SizedBox(height: 12),
             PrimaryButton(
-              text: 'Save & Update List',
+              text: l10n.tr('Save & Update List', 'Зберегти та оновити'),
+              isLoading: context.watch<GarageProvider>().isSaving,
               onPressed: _saveAndClose,
             ),
           ],
@@ -269,7 +283,12 @@ class _TrackedComponentsSheetState extends State<TrackedComponentsSheet> {
                         ),
                         const SizedBox(height: 1),
                         Text(
-                          item.isTracked ? 'Active' : 'Tap to track',
+                          item.isTracked
+                              ? context.l10n.tr('Active', 'Активний')
+                              : context.l10n.tr(
+                                  'Tap to track',
+                                  'Натисніть, щоб відстежувати',
+                                ),
                           style: TextStyle(
                             color: item.isTracked
                                 ? AppColors.primary
@@ -319,12 +338,15 @@ class _TrackedComponentsSheetState extends State<TrackedComponentsSheet> {
           fontSize: 14,
         ),
         cursorColor: AppColors.primary,
-        decoration: const InputDecoration(
+        decoration: InputDecoration(
           isDense: true,
           contentPadding: EdgeInsets.zero,
           border: InputBorder.none,
-          hintText: 'e.g. Dropper Post, Pedals, Handlebar tape',
-          hintStyle: TextStyle(
+          hintText: context.l10n.tr(
+            'e.g. Dropper Post, Pedals, Handlebar tape',
+            'напр.: Дропер, Педалі, Обмотка керма',
+          ),
+          hintStyle: const TextStyle(
             color: AppColors.textMuted,
             fontSize: 13.5,
           ),
@@ -334,6 +356,10 @@ class _TrackedComponentsSheetState extends State<TrackedComponentsSheet> {
   }
 
   Widget _buildLifespanInput() {
+    final profile = context.maybeWatchProfile();
+    final distanceUnit = profile?.distanceUnit ?? 'km';
+    final defaultHint =
+        '${(profile?.convertDistance(2000) ?? 2000).round()}';
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
@@ -344,9 +370,12 @@ class _TrackedComponentsSheetState extends State<TrackedComponentsSheet> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Default lifespan (km)',
-            style: TextStyle(
+          Text(
+            context.l10n.tr(
+              'Default lifespan ($distanceUnit)',
+              'Стандартний ресурс ($distanceUnit)',
+            ),
+            style: const TextStyle(
               color: AppColors.textSecondary,
               fontSize: 11,
             ),
@@ -364,16 +393,21 @@ class _TrackedComponentsSheetState extends State<TrackedComponentsSheet> {
                     fontWeight: FontWeight.w500,
                   ),
                   cursorColor: AppColors.primary,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     isDense: true,
                     contentPadding: EdgeInsets.zero,
                     border: InputBorder.none,
+                    hintText: defaultHint,
+                    hintStyle: const TextStyle(
+                      color: AppColors.textMuted,
+                      fontSize: 14,
+                    ),
                   ),
                 ),
               ),
-              const Text(
-                'km',
-                style: TextStyle(
+              Text(
+                distanceUnit,
+                style: const TextStyle(
                   color: AppColors.textSecondary,
                   fontSize: 13,
                 ),
@@ -409,9 +443,9 @@ class _TrackedComponentsSheetState extends State<TrackedComponentsSheet> {
           ),
         ),
         icon: const Icon(Icons.add_rounded, size: 19),
-        label: const Text(
-          'Add Custom Part',
-          style: TextStyle(
+        label: Text(
+          context.l10n.tr('Add Custom Part', 'Додати компонент'),
+          style: const TextStyle(
             fontSize: 14.5,
             fontWeight: FontWeight.bold,
           ),

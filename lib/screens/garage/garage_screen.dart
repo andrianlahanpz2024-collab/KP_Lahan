@@ -3,12 +3,16 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/app_bottom_nav.dart';
+import '../../core/widgets/bike_image_display.dart';
+import '../../core/widgets/sync_error_banner.dart';
+import '../../l10n/app_localizations.dart';
 import '../../models/bike_diary_models.dart';
 import '../../providers/garage_provider.dart';
 import '../../providers/profile_provider.dart';
 import '../home/home_screen.dart';
 import 'add_bike_screen.dart';
 import 'bike_health_screen.dart';
+import 'notifications_screen.dart';
 
 enum _BikeSortMode { activeFirst, mileageDesc, nameAsc }
 
@@ -51,14 +55,14 @@ class _GarageScreenState extends State<GarageScreen> {
     });
   }
 
-  String get _sortLabel {
+  String _sortLabel(AppLocalizations l10n) {
     switch (_sortMode) {
       case _BikeSortMode.activeFirst:
-        return 'Active';
+        return l10n.tr('Active', 'Активний');
       case _BikeSortMode.mileageDesc:
-        return 'Mileage';
+        return l10n.tr('Mileage', 'Пробіг');
       case _BikeSortMode.nameAsc:
-        return 'Name';
+        return l10n.tr('Name', 'Назва');
     }
   }
 
@@ -100,6 +104,7 @@ class _GarageScreenState extends State<GarageScreen> {
           body: SafeArea(
             child: Consumer2<GarageProvider, ProfileProvider>(
               builder: (context, provider, profile, _) {
+                final l10n = context.l10n;
                 if (provider.isLoading) {
                   return const Center(
                     child: CircularProgressIndicator(color: AppColors.primary),
@@ -107,10 +112,11 @@ class _GarageScreenState extends State<GarageScreen> {
                 }
                 final allBikes = provider.bikes;
                 final visibleBikes = _filteredAndSortedBikes(allBikes);
+                final wearBannerNotif = provider.activeWearBannerNotification;
                 final totalDist =
                     profile.convertDistance(provider.totalBikesMileage).round();
                 final totalKm = _formatNumber(totalDist);
-                final bikeWord = allBikes.length == 1 ? 'bike' : 'bikes';
+                final bikesCount = l10n.bikesCountLabel(allBikes.length);
 
                 return RefreshIndicator(
                   color: AppColors.primary,
@@ -126,17 +132,38 @@ class _GarageScreenState extends State<GarageScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            if (provider.errorMessage != null)
+                              SyncErrorBanner(
+                                message: provider.errorMessage!,
+                                onRetry: () => context
+                                    .read<GarageProvider>()
+                                    .loadGarageData(),
+                              ),
                             _buildHeader(
-                              subtitle:
-                                  '${allBikes.length} $bikeWord · $totalKm ${profile.distanceUnit} total',
+                              l10n: l10n,
+                              subtitle: l10n.tr(
+                                '$bikesCount · $totalKm ${profile.distanceUnit} total',
+                                '$bikesCount · $totalKm ${profile.distanceUnit} загалом',
+                              ),
+                              unreadCount: provider.unreadNotificationsCount,
                             ),
+                            if (wearBannerNotif != null) ...[
+                              const SizedBox(height: 14),
+                              _buildWearAlertBanner(
+                                context,
+                                provider: provider,
+                                notification: wearBannerNotif,
+                                profile: profile,
+                                l10n: l10n,
+                              ),
+                            ],
                             const SizedBox(height: 22),
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                const Text(
-                                  'Your garage',
-                                  style: TextStyle(
+                                Text(
+                                  l10n.tr('Your garage', 'Ваш гараж'),
+                                  style: const TextStyle(
                                     color: AppColors.textPrimary,
                                     fontSize: 18,
                                     fontWeight: FontWeight.bold,
@@ -166,7 +193,10 @@ class _GarageScreenState extends State<GarageScreen> {
                                         ),
                                         const SizedBox(width: 5),
                                         Text(
-                                          'Sort: $_sortLabel',
+                                          l10n.tr(
+                                            'Sort: ${_sortLabel(l10n)}',
+                                            'Сорт.: ${_sortLabel(l10n)}',
+                                          ),
                                           style: const TextStyle(
                                             color: AppColors.textSecondary,
                                             fontSize: 11.5,
@@ -211,7 +241,7 @@ class _GarageScreenState extends State<GarageScreen> {
                                           ),
                                         ),
                                         child: Text(
-                                          cat,
+                                          l10n.bikeCategoryLabel(cat),
                                           style: TextStyle(
                                             color: selected
                                                 ? AppColors.primary
@@ -248,27 +278,38 @@ class _GarageScreenState extends State<GarageScreen> {
                                 color: const Color(0xFF232B25),
                               ),
                             ),
-                            child: const Column(
+                            child: Column(
                               children: [
-                                Icon(
+                                const Icon(
                                   Icons.directions_bike_rounded,
                                   size: 36,
                                   color: AppColors.textSecondary,
                                 ),
-                                SizedBox(height: 10),
+                                const SizedBox(height: 10),
                                 Text(
-                                  'No bicycles match this filter',
-                                  style: TextStyle(
+                                  allBikes.isEmpty
+                                      ? l10n.tr(
+                                          'Your garage is empty',
+                                          'Ваш гараж порожній',
+                                        )
+                                      : l10n.tr(
+                                          'No bicycles match this filter',
+                                          'Немає велосипедів за цим фільтром',
+                                        ),
+                                  style: const TextStyle(
                                     color: Colors.white,
                                     fontSize: 15,
                                     fontWeight: FontWeight.bold,
                                   ),
                                 ),
-                                SizedBox(height: 4),
+                                const SizedBox(height: 4),
                                 Text(
-                                  'Tap "+ Add Bike" or select "All" to see your garage.',
+                                  l10n.tr(
+                                    'Tap "+ Add Bike" or select "All" to see your garage.',
+                                    'Натисніть "+ Додати" або оберіть "Усі", щоб побачити гараж.',
+                                  ),
                                   textAlign: TextAlign.center,
-                                  style: TextStyle(
+                                  style: const TextStyle(
                                     color: AppColors.textSecondary,
                                     fontSize: 12.5,
                                   ),
@@ -313,7 +354,153 @@ class _GarageScreenState extends State<GarageScreen> {
     );
   }
 
-  Widget _buildHeader({required String subtitle}) {
+  Widget _buildWearAlertBanner(
+    BuildContext context, {
+    required GarageProvider provider,
+    required AppNotificationModel notification,
+    required ProfileProvider profile,
+    required AppLocalizations l10n,
+  }) {
+    final bike = provider.getBikeById(notification.bikeId);
+    final comp = bike?.components
+        .where((c) => c.id == notification.componentId)
+        .firstOrNull;
+    final isCritical = notification.type == 'wear_critical';
+    final accent =
+        isCritical ? const Color(0xFFFF5A5A) : const Color(0xFFE68A35);
+    final bgColor =
+        isCritical ? const Color(0xFF281313) : const Color(0xFF281D11);
+    final borderColor =
+        isCritical ? const Color(0xFF6A2929) : const Color(0xFF69461E);
+
+    String headline = notification.title;
+    String body = notification.message;
+    if (bike != null && comp != null) {
+      final usage = (profile.convertComponentValue(
+                comp.currentUsage,
+                comp.unit,
+              ))
+          .round();
+      final limit = (profile.convertComponentValue(
+                comp.limit,
+                comp.unit,
+              ))
+          .round();
+      final unit = profile.formatComponentUnit(comp.unit);
+      headline = isCritical
+          ? l10n.tr(
+              'Critical Wear Alert: ${comp.shortName} (${comp.healthPercent}% left)!',
+              'Критичний знос: ${comp.shortName} (${comp.healthPercent}% ресурсу)!',
+            )
+          : l10n.tr(
+              'Service Warning: ${comp.shortName} (${comp.healthPercent}% left)',
+              'Нагадування про ТО: ${comp.shortName} (${comp.healthPercent}%)',
+            );
+      body = l10n.tr(
+        '${comp.name} reached ${_formatNumber(usage)} / ${_formatNumber(limit)} $unit and requires inspection or replacement.',
+        'Вузол «${comp.name}» має пробіг ${_formatNumber(usage)} / ${_formatNumber(limit)} $unit і потребує огляду або заміни.',
+      );
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: borderColor, width: 1.0),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                isCritical
+                    ? Icons.warning_amber_rounded
+                    : Icons.notifications_active_outlined,
+                color: accent,
+                size: 19,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  headline,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              GestureDetector(
+                onTap: () => provider.markNotificationAsRead(notification.id),
+                behavior: HitTestBehavior.opaque,
+                child: const Padding(
+                  padding: EdgeInsets.all(2),
+                  child: Icon(
+                    Icons.close_rounded,
+                    color: AppColors.textSecondary,
+                    size: 18,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            body,
+            style: const TextStyle(
+              color: Color(0xFFCED6CF),
+              fontSize: 12,
+              height: 1.35,
+            ),
+          ),
+          const SizedBox(height: 10),
+          ElevatedButton(
+            onPressed: () {
+              provider.markNotificationAsRead(notification.id);
+              if (notification.bikeId != null &&
+                  notification.bikeId!.isNotEmpty) {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => BikeHealthScreen(
+                      bikeId: notification.bikeId,
+                      initialComponentId: notification.componentId,
+                    ),
+                  ),
+                );
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF1F4729),
+              foregroundColor: Colors.white,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: const BorderSide(color: Color(0xFF2E6B3D)),
+              ),
+            ),
+            child: Text(
+              l10n.tr('View Component', 'Переглянути деталь'),
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHeader({
+    required AppLocalizations l10n,
+    required String subtitle,
+    required int unreadCount,
+  }) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -322,9 +509,9 @@ class _GarageScreenState extends State<GarageScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'My Bikes',
-                style: TextStyle(
+              Text(
+                l10n.tr('My Bikes', 'Мої велосипеди'),
+                style: const TextStyle(
                   color: AppColors.textPrimary,
                   fontSize: 28,
                   fontWeight: FontWeight.bold,
@@ -343,7 +530,64 @@ class _GarageScreenState extends State<GarageScreen> {
             ],
           ),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: 8),
+        Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Material(
+              color: const Color(0xFF161D18),
+              shape: const CircleBorder(
+                side: BorderSide(color: Color(0xFF28342B)),
+              ),
+              child: InkWell(
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const NotificationsScreen(),
+                    ),
+                  );
+                },
+                customBorder: const CircleBorder(),
+                child: const SizedBox(
+                  width: 40,
+                  height: 40,
+                  child: Icon(
+                    Icons.notifications_none_rounded,
+                    color: Colors.white,
+                    size: 20,
+                  ),
+                ),
+              ),
+            ),
+            if (unreadCount > 0)
+              Positioned(
+                right: -2,
+                top: -2,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5,
+                    vertical: 1.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFF5A5A),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  constraints: const BoxConstraints(minWidth: 18),
+                  child: Text(
+                    unreadCount > 9 ? '9+' : '$unreadCount',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(width: 8),
         Material(
           color: AppColors.primary,
           borderRadius: BorderRadius.circular(26),
@@ -355,20 +599,20 @@ class _GarageScreenState extends State<GarageScreen> {
               );
             },
             borderRadius: BorderRadius.circular(26),
-            child: const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(
+                  const Icon(
                     Icons.add_rounded,
                     color: Colors.black,
                     size: 19,
                   ),
-                  SizedBox(width: 6),
+                  const SizedBox(width: 6),
                   Text(
-                    'Add Bike',
-                    style: TextStyle(
+                    l10n.tr('Add Bike', 'Додати'),
+                    style: const TextStyle(
                       color: Colors.black,
                       fontSize: 14.5,
                       fontWeight: FontWeight.bold,
@@ -408,6 +652,8 @@ class _BikeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final profile = context.maybeWatchProfile();
     final Color cardBg =
         bike.isActive ? const Color(0xFF132217) : const Color(0xFF151916);
     final Color cardBorder =
@@ -421,10 +667,13 @@ class _BikeCard extends StatelessWidget {
     final IconData statusIcon = needsAttention
         ? Icons.build_outlined
         : Icons.check_circle_outline_rounded;
-    final String statusLabel =
-        needsAttention ? 'NEEDS ATTENTION' : 'READY TO RIDE';
-    final String serviceNote =
-        _resolveServiceNote(bike, needsAttention: needsAttention);
+    final String statusLabel = l10n.bikeStatusLabel(needsAttention);
+    final String serviceNote = _resolveServiceNote(
+      bike,
+      l10n: l10n,
+      needsAttention: needsAttention,
+      profile: profile,
+    );
 
     return Material(
       color: cardBg,
@@ -443,7 +692,7 @@ class _BikeCard extends StatelessWidget {
             children: [
               _buildBanner(),
               const SizedBox(height: 14),
-              _buildDetailsRow(),
+              _buildDetailsRow(l10n, profile),
               const SizedBox(height: 14),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -496,18 +745,35 @@ class _BikeCard extends StatelessWidget {
 
   String _resolveServiceNote(
     BikeModel bike, {
+    required AppLocalizations l10n,
     required bool needsAttention,
+    ProfileProvider? profile,
   }) {
     final tracked = bike.trackedComponents;
-    if (tracked.isEmpty) return 'No components tracked';
+    if (tracked.isEmpty) {
+      return l10n.tr('No components tracked', 'Компоненти не відстежуються');
+    }
     BikeComponent lowest = tracked.first;
     for (final c in tracked) {
       if (c.healthFraction < lowest.healthFraction) lowest = c;
     }
     if (needsAttention) {
-      return 'Check ${lowest.shortName.toLowerCase()}';
+      return l10n.tr(
+        'Check ${lowest.shortName.toLowerCase()}',
+        'Перевірте ${lowest.shortName.toLowerCase()}',
+      );
     }
-    return 'Service in ${_formatNumber(lowest.remaining.round())} ${lowest.unit}';
+    final remaining = (profile?.convertComponentValue(
+              lowest.remaining,
+              lowest.unit,
+            ) ??
+            lowest.remaining)
+        .round();
+    final unit = profile?.formatComponentUnit(lowest.unit) ?? lowest.unit;
+    return l10n.tr(
+      'Service in ${_formatNumber(remaining)} $unit',
+      'ТО через ${_formatNumber(remaining)} $unit',
+    );
   }
 
   Widget _buildBanner() {
@@ -519,10 +785,15 @@ class _BikeCard extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (bike.imageAsset != null) ...[
-              Image.asset(
-                bike.imageAsset!,
-                fit: BoxFit.cover,
+            if ((bike.imageUrl != null && bike.imageUrl!.startsWith('http')) ||
+                bike.imageAsset != null) ...[
+              BikeImageDisplay(
+                imageUrl: bike.imageUrl,
+                imageAsset: bike.imageAsset,
+                fallback: const CustomPaint(
+                  painter: _GravelBikeBannerPainter(),
+                  child: SizedBox.expand(),
+                ),
               ),
               Container(
                 decoration: BoxDecoration(
@@ -574,7 +845,10 @@ class _BikeCard extends StatelessWidget {
     );
   }
 
-  Widget _buildDetailsRow() {
+  Widget _buildDetailsRow(AppLocalizations l10n, ProfileProvider? profile) {
+    final displayMileage =
+        (profile?.convertDistance(bike.mileageKm) ?? bike.mileageKm).round();
+    final distanceUnit = profile?.distanceUnit ?? 'km';
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -610,9 +884,9 @@ class _BikeCard extends StatelessWidget {
                           width: 0.8,
                         ),
                       ),
-                      child: const Text(
-                        'ACTIVE',
-                        style: TextStyle(
+                      child: Text(
+                        l10n.tr('ACTIVE', 'АКТИВНИЙ'),
+                        style: const TextStyle(
                           color: AppColors.primary,
                           fontSize: 10,
                           fontWeight: FontWeight.bold,
@@ -639,7 +913,7 @@ class _BikeCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             Text(
-              '${_formatNumber(bike.mileageKm.round())} km',
+              '${_formatNumber(displayMileage)} $distanceUnit',
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 15.5,
@@ -647,9 +921,9 @@ class _BikeCard extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 2),
-            const Text(
-              'TOTAL',
-              style: TextStyle(
+            Text(
+              l10n.tr('TOTAL', 'УСЬОГО'),
+              style: const TextStyle(
                 color: AppColors.textSecondary,
                 fontSize: 10,
                 fontWeight: FontWeight.w500,

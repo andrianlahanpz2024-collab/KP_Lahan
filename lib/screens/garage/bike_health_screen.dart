@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/widgets/bike_image_display.dart';
 import '../../core/widgets/option_picker_sheet.dart';
+import '../../core/widgets/sync_error_banner.dart';
+import '../../l10n/app_localizations.dart';
 import '../../models/bike_diary_models.dart';
 import '../../providers/garage_provider.dart';
 import '../../providers/profile_provider.dart';
@@ -13,13 +16,79 @@ import 'service_log_screen.dart';
 import 'tracked_components_sheet.dart';
 
 /// Екран стану компонентів та характеристик велосипеда з CustomScrollView і SliverList
-class BikeHealthScreen extends StatelessWidget {
+class BikeHealthScreen extends StatefulWidget {
   final String? bikeId;
+  final String? initialComponentId;
 
   const BikeHealthScreen({
     super.key,
     this.bikeId,
+    this.initialComponentId,
   });
+
+  @override
+  State<BikeHealthScreen> createState() => _BikeHealthScreenState();
+}
+
+class _BikeHealthScreenState extends State<BikeHealthScreen> {
+  bool _openedInitialComponent = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialComponentId != null &&
+        widget.initialComponentId!.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _openInitialComponentSheet();
+      });
+    }
+  }
+
+  void _openInitialComponentSheet() {
+    if (!mounted || _openedInitialComponent) return;
+    final targetId = widget.initialComponentId;
+    if (targetId == null || targetId.isEmpty) return;
+
+    final provider = context.read<GarageProvider>();
+    final bike = provider.getBikeById(widget.bikeId);
+    if (bike == null) return;
+    final comp = bike.components.where((c) => c.id == targetId).firstOrNull;
+    if (comp == null) return;
+
+    _openedInitialComponent = true;
+    _openComponentLimitSheet(context, bike.id, comp);
+  }
+
+  void _openComponentLimitSheet(
+    BuildContext context,
+    String bikeId,
+    BikeComponent component,
+  ) {
+    final p = context.maybeReadProfile();
+    final usage = (p?.convertComponentValue(
+              component.currentUsage,
+              component.unit,
+            ) ??
+            component.currentUsage)
+        .round();
+    final limit = (p?.convertComponentValue(
+              component.limit,
+              component.unit,
+            ) ??
+            component.limit)
+        .round();
+    final unit = p?.formatComponentUnit(component.unit) ?? component.unit;
+    ComponentServiceLimitSheet.show(
+      context,
+      bikeId: bikeId,
+      componentId: component.id,
+      componentTitle: component.name,
+      componentSubtitle: '${_formatNum(usage)} $unit / ${_formatNum(limit)} $unit',
+      componentIcon: component.icon,
+      iconColor: component.accentColor,
+      iconBgColor: component.iconBgColor,
+    );
+  }
 
   void _onGoBack(BuildContext context) {
     if (Navigator.canPop(context)) {
@@ -44,14 +113,15 @@ class BikeHealthScreen extends StatelessWidget {
         },
         child: Consumer2<GarageProvider, ProfileProvider>(
           builder: (context, provider, profile, _) {
-            final bike = provider.getBikeById(bikeId);
+            final l10n = context.l10n;
+            final bike = provider.getBikeById(widget.bikeId);
             if (bike == null) {
               return Scaffold(
                 backgroundColor: AppColors.background,
                 body: Center(
                   child: ElevatedButton(
                     onPressed: () => _onGoBack(context),
-                    child: const Text('Back to Garage'),
+                    child: Text(l10n.tr('Back to Garage', 'До гаража')),
                   ),
                 ),
               );
@@ -64,7 +134,11 @@ class BikeHealthScreen extends StatelessWidget {
               backgroundColor: AppColors.background,
               bottomNavigationBar: _buildBottomBar(context, bike.id),
               body: SafeArea(
-                child: CustomScrollView(
+                child: RefreshIndicator(
+                  color: AppColors.primary,
+                  backgroundColor: const Color(0xFF141815),
+                  onRefresh: () => provider.refreshBikeComponents(bike.id),
+                  child: CustomScrollView(
                   slivers: [
                     SliverPadding(
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
@@ -72,6 +146,12 @@ class BikeHealthScreen extends StatelessWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            if (provider.errorMessage != null)
+                              SyncErrorBanner(
+                                message: provider.errorMessage!,
+                                onRetry: () =>
+                                    provider.refreshBikeComponents(bike.id),
+                              ),
                             _buildHeader(context, bike),
                             const SizedBox(height: 16),
                             _buildHeroCard(context, bike, profile),
@@ -97,7 +177,10 @@ class BikeHealthScreen extends StatelessWidget {
                             child: Column(
                               children: [
                                 Text(
-                                  'No components with status "${provider.componentFilter.label}"',
+                                  l10n.tr(
+                                    'No components with status "${provider.componentFilter.label}"',
+                                    'Немає компонентів зі статусом "${l10n.componentFilterLabel(provider.componentFilter)}"',
+                                  ),
                                   style: const TextStyle(
                                     color: AppColors.textSecondary,
                                     fontSize: 13.5,
@@ -108,7 +191,9 @@ class BikeHealthScreen extends StatelessWidget {
                                   onPressed: () => provider.setComponentFilter(
                                     ComponentStatusFilter.all,
                                   ),
-                                  child: const Text('Show All'),
+                                  child: Text(
+                                    l10n.tr('Show All', 'Показати все'),
+                                  ),
                                 ),
                               ],
                             ),
@@ -125,19 +210,8 @@ class BikeHealthScreen extends StatelessWidget {
                             final comp = visibleComponents[index];
                           return _ComponentWearCard(
                             component: comp,
-                            onAvatarTap: () {
-                              ComponentServiceLimitSheet.show(
-                                context,
-                                bikeId: bike.id,
-                                componentId: comp.id,
-                                componentTitle: comp.name,
-                                componentSubtitle:
-                                    '${_formatNum(comp.currentUsage.round())} ${comp.unit} / ${_formatNum(comp.limit.round())} ${comp.unit}',
-                                componentIcon: comp.icon,
-                                iconColor: comp.accentColor,
-                                iconBgColor: comp.iconBgColor,
-                              );
-                            },
+                            onAvatarTap: () =>
+                                _openComponentLimitSheet(context, bike.id, comp),
                             onResetTap: () {
                               Navigator.push(
                                 context,
@@ -155,6 +229,7 @@ class BikeHealthScreen extends StatelessWidget {
                     ),
                   ],
                 ),
+                ),
               ),
             );
           },
@@ -167,15 +242,16 @@ class BikeHealthScreen extends StatelessWidget {
     BuildContext context,
     GarageProvider provider,
   ) async {
+    final l10n = context.l10nRead;
     final chosen = await showOptionPickerSheet<ComponentStatusFilter>(
       context: context,
-      title: 'Filter Components',
+      title: l10n.tr('Filter Components', 'Фільтр компонентів'),
       selectedValue: provider.componentFilter,
       items: ComponentStatusFilter.values
           .map(
             (filter) => OptionPickerItem<ComponentStatusFilter>(
               value: filter,
-              label: filter.label,
+              label: l10n.componentFilterLabel(filter),
               icon: Icons.filter_list_rounded,
             ),
           )
@@ -207,11 +283,14 @@ class BikeHealthScreen extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 10),
-        const Expanded(
+        Expanded(
           child: Text(
-            'Bike Health & Specs',
+            context.l10n.tr(
+              'Bike Health & Specs',
+              'Стан і характеристики',
+            ),
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
+            style: const TextStyle(
               color: AppColors.textPrimary,
               fontSize: 18.5,
               fontWeight: FontWeight.bold,
@@ -241,18 +320,18 @@ class BikeHealthScreen extends StatelessWidget {
                 borderRadius: BorderRadius.circular(20),
                 border: Border.all(color: const Color(0xFF28332B), width: 1.0),
               ),
-              child: const Row(
+              child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(
+                  const Icon(
                     Icons.manage_accounts_outlined,
                     color: AppColors.textSecondary,
                     size: 15,
                   ),
-                  SizedBox(width: 5),
+                  const SizedBox(width: 5),
                   Text(
-                    'Edit Bike',
-                    style: TextStyle(
+                    context.l10n.tr('Edit Bike', 'Редагувати'),
+                    style: const TextStyle(
                       color: Colors.white,
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
@@ -272,13 +351,15 @@ class BikeHealthScreen extends StatelessWidget {
     BikeModel bike,
     ProfileProvider profile,
   ) {
+    final l10n = context.l10n;
     final condPct = bike.conditionPercent;
     final condColor =
         condPct >= 50 ? AppColors.primary : const Color(0xFFE68A35);
     final entries =
         context.read<GarageProvider>().getServiceEntriesForBike(bike.id);
-    final lastServiceText =
-        entries.isNotEmpty ? entries.first.dateLabel : 'No logs yet';
+    final lastServiceText = entries.isNotEmpty
+        ? entries.first.dateLabel
+        : l10n.tr('No logs yet', 'Немає записів');
 
     return Container(
       decoration: BoxDecoration(
@@ -288,11 +369,13 @@ class BikeHealthScreen extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: Stack(
         children: [
-          if (bike.imageAsset != null)
+          if ((bike.imageUrl != null && bike.imageUrl!.startsWith('http')) ||
+              bike.imageAsset != null)
             Positioned.fill(
-              child: Image.asset(
-                bike.imageAsset!,
-                fit: BoxFit.cover,
+              child: BikeImageDisplay(
+                imageUrl: bike.imageUrl,
+                imageAsset: bike.imageAsset,
+                fallback: const ColoredBox(color: Color(0xFF162019)),
               ),
             )
           else
@@ -365,8 +448,14 @@ class BikeHealthScreen extends StatelessWidget {
                           const SizedBox(width: 6),
                           Text(
                             condPct >= 50
-                                ? 'Good Condition ($condPct%)'
-                                : 'Needs Service ($condPct%)',
+                                ? l10n.tr(
+                                    'Good Condition ($condPct%)',
+                                    'Добрий стан ($condPct%)',
+                                  )
+                                : l10n.tr(
+                                    'Needs Service ($condPct%)',
+                                    'Потребує ТО ($condPct%)',
+                                  ),
                             style: TextStyle(
                               color: condColor,
                               fontSize: 11,
@@ -400,20 +489,20 @@ class BikeHealthScreen extends StatelessWidget {
                   children: [
                     Expanded(
                       child: _HeroMetric(
-                        label: 'TOTAL MILEAGE',
+                        label: l10n.tr('TOTAL MILEAGE', 'ЗАГАЛЬНИЙ ПРОБІГ'),
                         value:
                             '${_formatNum(profile.convertDistance(bike.mileageKm).round())} ${profile.distanceUnit}',
                       ),
                     ),
                     Expanded(
                       child: _HeroMetric(
-                        label: 'LAST SERVICE',
+                        label: l10n.tr('LAST SERVICE', 'ОСТАННЄ ТО'),
                         value: lastServiceText,
                       ),
                     ),
                     Expanded(
                       child: _HeroMetric(
-                        label: 'WEIGHT',
+                        label: l10n.tr('WEIGHT', 'ВАГА'),
                         value:
                             '${profile.convertWeight(bike.weightKg).toStringAsFixed(1)} ${profile.weightUnit}',
                       ),
@@ -450,7 +539,7 @@ class BikeHealthScreen extends StatelessWidget {
       ),
       child: Column(
         children: [
-          const Row(
+          Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
@@ -458,17 +547,23 @@ class BikeHealthScreen extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Component health map',
-                      style: TextStyle(
+                      context.l10n.tr(
+                        'Component health map',
+                        'Мапа стану компонентів',
+                      ),
+                      style: const TextStyle(
                         color: Colors.white,
                         fontSize: 15,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
-                    SizedBox(height: 2),
+                    const SizedBox(height: 2),
                     Text(
-                      'Tap a component hotspot to inspect',
-                      style: TextStyle(
+                      context.l10n.tr(
+                        'Tap a component hotspot to inspect',
+                        'Натисніть на точку компонента',
+                      ),
+                      style: const TextStyle(
                         color: AppColors.textSecondary,
                         fontSize: 11,
                       ),
@@ -476,23 +571,32 @@ class BikeHealthScreen extends StatelessWidget {
                   ],
                 ),
               ),
-              SizedBox(width: 8),
+              const SizedBox(width: 8),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   _LegendRow(
                     color: AppColors.primary,
-                    text: 'Safe · >30% remaining',
+                    text: context.l10n.tr(
+                      'Safe · >30% remaining',
+                      'Норма · >30% ресурсу',
+                    ),
                   ),
-                  SizedBox(height: 2),
+                  const SizedBox(height: 2),
                   _LegendRow(
-                    color: Color(0xFFE68A35),
-                    text: 'Warning · 10–30% remaining',
+                    color: const Color(0xFFE68A35),
+                    text: context.l10n.tr(
+                      'Warning · 10–30% remaining',
+                      'Увага · 10–30% ресурсу',
+                    ),
                   ),
-                  SizedBox(height: 2),
+                  const SizedBox(height: 2),
                   _LegendRow(
-                    color: Color(0xFFFF5252),
-                    text: 'Critical · <10% / overdue',
+                    color: const Color(0xFFFF5252),
+                    text: context.l10n.tr(
+                      'Critical · <10% / overdue',
+                      'Критично · <10% / прострочено',
+                    ),
                   ),
                 ],
               ),
@@ -544,17 +648,7 @@ class BikeHealthScreen extends StatelessWidget {
       left: left,
       top: top,
       child: GestureDetector(
-        onTap: () => ComponentServiceLimitSheet.show(
-          context,
-          bikeId: bikeId,
-          componentId: component.id,
-          componentTitle: component.name,
-          componentSubtitle:
-              '${_formatNum(component.currentUsage.round())} ${component.unit} / ${_formatNum(component.limit.round())} ${component.unit}',
-          componentIcon: component.icon,
-          iconColor: component.accentColor,
-          iconBgColor: component.iconBgColor,
-        ),
+        onTap: () => _openComponentLimitSheet(context, bikeId, component),
         child: Container(
           width: 26,
           height: 26,
@@ -579,12 +673,13 @@ class BikeHealthScreen extends StatelessWidget {
     String bikeId,
     GarageProvider provider,
   ) {
+    final l10n = context.l10n;
     return Row(
       children: [
-        const Expanded(
+        Expanded(
           child: Text(
-            'Components & wear',
-            style: TextStyle(
+            l10n.tr('Components & wear', 'Компоненти та знос'),
+            style: const TextStyle(
               color: Colors.white,
               fontSize: 17,
               fontWeight: FontWeight.bold,
@@ -618,7 +713,7 @@ class BikeHealthScreen extends StatelessWidget {
                   ),
                   const SizedBox(width: 4),
                   Text(
-                    provider.componentFilter.label,
+                    l10n.componentFilterLabel(provider.componentFilter),
                     style: const TextStyle(
                       color: AppColors.textSecondary,
                       fontSize: 11.5,
@@ -646,14 +741,14 @@ class BikeHealthScreen extends StatelessWidget {
                   width: 1.0,
                 ),
               ),
-              child: const Row(
+              child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.add_rounded, size: 15, color: AppColors.primary),
-                  SizedBox(width: 4),
+                  const Icon(Icons.add_rounded, size: 15, color: AppColors.primary),
+                  const SizedBox(width: 4),
                   Text(
-                    'Add',
-                    style: TextStyle(
+                    l10n.add,
+                    style: const TextStyle(
                       color: AppColors.primary,
                       fontSize: 12,
                       fontWeight: FontWeight.bold,
@@ -701,30 +796,30 @@ class BikeHealthScreen extends StatelessWidget {
                       width: 1.0,
                     ),
                   ),
-                  child: const Row(
+                  child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
+                      const Icon(
                         Icons.history_rounded,
                         color: AppColors.primary,
                         size: 18,
                       ),
-                      SizedBox(width: 8),
+                      const SizedBox(width: 8),
                       Column(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Service History',
-                            style: TextStyle(
+                            context.l10n.tr('Service History', 'Історія ТО'),
+                            style: const TextStyle(
                               color: Colors.white,
                               fontSize: 11.5,
                               fontWeight: FontWeight.bold,
                             ),
                           ),
                           Text(
-                            'Log',
-                            style: TextStyle(
+                            context.l10n.tr('Log', 'Журнал'),
+                            style: const TextStyle(
                               color: AppColors.textSecondary,
                               fontSize: 10.5,
                             ),
@@ -760,10 +855,10 @@ class BikeHealthScreen extends StatelessWidget {
                     ),
                   ),
                   icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text(
-                    'Log New Maintenance',
+                  label: Text(
+                    context.l10n.tr('Log New Maintenance', 'Додати запис ТО'),
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
+                    style: const TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.bold,
                     ),
@@ -878,10 +973,33 @@ class _ComponentWearCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final subtitle =
-        '${_formatNum(component.currentUsage.round())} / ${_formatNum(component.limit.round())} ${component.unit}';
-    final remaining =
-        '${_formatNum(component.remaining.round())} ${component.unit} remaining';
+    final l10n = context.l10n;
+    final profile = context.maybeWatchProfile();
+    final usage = (profile?.convertComponentValue(
+              component.currentUsage,
+              component.unit,
+            ) ??
+            component.currentUsage)
+        .round();
+    final limit = (profile?.convertComponentValue(
+              component.limit,
+              component.unit,
+            ) ??
+            component.limit)
+        .round();
+    final rem = (profile?.convertComponentValue(
+              component.remaining,
+              component.unit,
+            ) ??
+            component.remaining)
+        .round();
+    final unit =
+        profile?.formatComponentUnit(component.unit) ?? component.unit;
+    final subtitle = '${_formatNum(usage)} / ${_formatNum(limit)} $unit';
+    final remaining = l10n.tr(
+      '${_formatNum(rem)} $unit remaining',
+      'залишилось ${_formatNum(rem)} $unit',
+    );
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
@@ -940,7 +1058,7 @@ class _ComponentWearCard extends StatelessWidget {
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: Text(
-                        component.statusLabel,
+                        l10n.componentStatusLabel(component.statusLabel),
                         style: TextStyle(
                           color: component.accentColor,
                           fontSize: 9.5,
@@ -966,7 +1084,10 @@ class _ComponentWearCard extends StatelessWidget {
                     ),
                     const SizedBox(width: 6),
                     Text(
-                      '${component.healthPercent}% health',
+                      l10n.tr(
+                        '${component.healthPercent}% health',
+                        '${component.healthPercent}% ресурсу',
+                      ),
                       style: TextStyle(
                         color: component.accentColor,
                         fontSize: 11,
@@ -1013,21 +1134,21 @@ class _ComponentWearCard extends StatelessWidget {
             child: InkWell(
               onTap: onResetTap,
               customBorder: const CircleBorder(),
-              child: const SizedBox(
+              child: SizedBox(
                 width: 44,
                 height: 44,
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(
+                    const Icon(
                       Icons.refresh_rounded,
                       color: AppColors.textSecondary,
                       size: 15,
                     ),
-                    SizedBox(height: 1),
+                    const SizedBox(height: 1),
                     Text(
-                      'Reset',
-                      style: TextStyle(
+                      l10n.tr('Reset', 'Скинути'),
+                      style: const TextStyle(
                         color: AppColors.textSecondary,
                         fontSize: 9.5,
                         fontWeight: FontWeight.w500,

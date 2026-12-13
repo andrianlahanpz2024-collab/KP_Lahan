@@ -1,13 +1,24 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/app_bottom_nav.dart';
 import '../../core/widgets/option_picker_sheet.dart';
+import '../../core/widgets/primary_button.dart';
+import '../../core/widgets/trip_route_map_preview.dart';
+import '../../l10n/app_localizations.dart';
 import '../../models/bike_diary_models.dart';
 import '../../providers/bike_diary_provider.dart';
 import '../../providers/garage_provider.dart';
+import '../../providers/profile_provider.dart';
+import '../../repositories/bike_diary_store.dart';
+import '../../services/location_service.dart';
+import '../../services/ride_metrics_calculator.dart';
 import '../diary/trip_form_sheet.dart';
 import 'marker_form_sheet.dart';
 
@@ -17,24 +28,272 @@ enum _MarkerVisibilityMode {
   hidden,
 }
 
+enum _MarkerAccessFilter {
+  all,
+  publicOnly,
+  privateOnly,
+}
+
 /// Головний екран (Home / Map Screen)
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  final TileProvider? tileProvider;
+  final LocationService? locationService;
+
+  const HomeScreen({
+    super.key,
+    this.tileProvider,
+    this.locationService,
+  });
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  static const LatLng _defaultUserLocation = LatLng(47.6395, -122.3365);
+  static const double _defaultZoom = 14.0;
+  static const double _minZoom = 2.2;
+  static const double _maxZoom = 19.0;
+
+  static const ColorFilter _identityColorFilter = ColorFilter.mode(
+    Colors.transparent,
+    BlendMode.dst,
+  );
+
+  final MapController _mapController = MapController();
+  late final TileProvider _tileProvider;
+  late final LocationService _locationService;
+  StreamSubscription<LocationSample>? _positionSub;
+  StreamSubscription<MapEvent>? _mapEventSub;
   Timer? _trackingTimer;
+
+  LatLng _userLocation = _defaultUserLocation;
+  final ValueNotifier<LatLng> _userLocationNotifier = ValueNotifier<LatLng>(
+    _defaultUserLocation,
+  );
+  bool _hasRealLocation = false;
+  DateTime? _lastLocationTimestamp;
+  double? _lastLocationAltitude;
+  double _locationAccuracyMeters = 0.0;
+  bool _followUserLocation = true;
+  bool _isMapReady = false;
+  LocationAccessStatus? _locationStatus;
+  GpsPrecision _activePrecision = GpsPrecision.highAccuracy;
+
   bool _isTracking = false;
-  int _elapsedSeconds = 0;
+  final RideMetricsTracker _rideTracker = RideMetricsTracker();
+  Future<String>? _pendingLocationResolution;
+  String? _resolvedRideLocationName;
+  bool _locationResolutionStarted = false;
+
   bool _isPlacingMarker = false;
+  bool _isDarkMap = true;
   _MarkerVisibilityMode _markerVisibility = _MarkerVisibilityMode.all;
+  _MarkerAccessFilter _markerAccessFilter = _MarkerAccessFilter.all;
+
+  @override
+  void initState() {
+    super.initState();
+    _tileProvider = widget.tileProvider ?? _createDefaultTileProvider();
+    _locationService =
+        widget.locationService ?? _createDefaultLocationService();
+    _activePrecision =
+        context.maybeReadProfile()?.gpsPrecision ?? GpsPrecision.highAccuracy;
+
+    _mapEventSub = _mapController.mapEventStream.listen((event) {
+      if (!mounted || !_followUserLocation) return;
+      if (event.source == MapEventSource.dragStart ||
+          event.source == MapEventSource.onDrag ||
+          event.source == MapEventSource.onMultiFinger ||
+          event.source == MapEventSource.flingAnimationController ||
+          event.source == MapEventSource.keyboard) {
+        setState(() {
+          _followUserLocation = false;
+        });
+      }
+    });
+
+    _initLocationTracking(requestPermission: true);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextPrecision =
+        context.maybeWatchProfile()?.gpsPrecision ?? GpsPrecision.highAccuracy;
+    if (nextPrecision != _activePrecision) {
+      _activePrecision = nextPrecision;
+      if (_locationStatus == LocationAccessStatus.granted) {
+        _resubscribeLocationStream(nextPrecision);
+      }
+    }
+  }
+
+  int _distanceFilterFor(GpsPrecision precision) => switch (precision) {
+        GpsPrecision.highAccuracy => 2,
+        GpsPrecision.balanced => 10,
+        GpsPrecision.batterySaver => 30,
+      };
+
+  void _resubscribeLocationStream(GpsPrecision precision) {
+    _positionSub?.cancel();
+    _positionSub = _locationService
+        .watchPosition(
+          distanceFilterMeters: _distanceFilterFor(precision),
+          precision: precision,
+        )
+        .listen(
+          (sample) => _applyLocationSample(
+            sample,
+            moveCamera: _followUserLocation,
+          ),
+          onError: (_) {},
+        );
+  }
+
+  static TileProvider _createDefaultTileProvider() {
+    return AppMapDefaults.createDefaultTileProvider();
+  }
+
+  static LocationService _createDefaultLocationService() {
+    if (!kIsWeb && Platform.environment.containsKey('FLUTTER_TEST')) {
+      return const NoopLocationService();
+    }
+    return const GeolocatorAppLocationService();
+  }
+
+  Future<void> _initLocationTracking({
+    required bool requestPermission,
+    bool recenterOnFix = false,
+  }) async {
+    final status = await _locationService.ensurePermission(
+      requestIfDenied: requestPermission,
+    );
+    if (!mounted) return;
+
+    setState(() {
+      _locationStatus = status;
+    });
+
+    if (status != LocationAccessStatus.granted) {
+      if (recenterOnFix) {
+        _showLocationUnavailableFeedback(status);
+      }
+      return;
+    }
+
+    final precision =
+        context.maybeReadProfile()?.gpsPrecision ?? _activePrecision;
+    _activePrecision = precision;
+
+    if (_positionSub == null) {
+      _resubscribeLocationStream(precision);
+    }
+
+    final lastKnown = await _locationService.getLastKnownPosition();
+    if (lastKnown != null && mounted) {
+      _applyLocationSample(
+        lastKnown,
+        moveCamera: _followUserLocation || recenterOnFix,
+      );
+    }
+
+    final current = await _locationService.getCurrentPosition(
+      precision: precision,
+    );
+    if (current != null && mounted) {
+      _applyLocationSample(
+        current,
+        moveCamera: _followUserLocation || recenterOnFix,
+      );
+    }
+  }
+
+  void _applyLocationSample(
+    LocationSample sample, {
+    required bool moveCamera,
+  }) {
+    if (!mounted) return;
+    if (_lastLocationTimestamp != null &&
+        sample.timestamp.isBefore(_lastLocationTimestamp!)) {
+      return;
+    }
+    final nextPoint = LatLng(sample.latitude, sample.longitude);
+
+    setState(() {
+      _userLocation = nextPoint;
+      _hasRealLocation = true;
+      _lastLocationTimestamp = sample.timestamp;
+      _lastLocationAltitude = sample.altitude;
+      _locationAccuracyMeters = sample.accuracyMeters;
+
+      if (_isTracking) {
+        _rideTracker.recordSample(sample);
+        if (!_locationResolutionStarted) {
+          _beginRideLocationResolution(sample.latitude, sample.longitude);
+        }
+      }
+    });
+    _userLocationNotifier.value = nextPoint;
+
+    if (moveCamera && _isMapReady) {
+      final targetZoom = math.max(_mapController.camera.zoom, _defaultZoom);
+      _mapController.move(nextPoint, targetZoom);
+    }
+  }
+
+  void _showLocationUnavailableFeedback(LocationAccessStatus status) {
+    final l10n = context.l10nRead;
+    final (message, actionLabel, onAction) = switch (status) {
+      LocationAccessStatus.serviceDisabled => (
+          l10n.tr(
+            'Turn on GPS / Location services to center on your position',
+            'Увімкніть GPS / геолокацію, щоб відцентрувати мапу на вашій позиції',
+          ),
+          l10n.tr('Settings', 'Налаштування'),
+          () => _locationService.openLocationSettings(),
+        ),
+      LocationAccessStatus.deniedForever => (
+          l10n.tr(
+            'Location permission is permanently denied. Enable it in app settings',
+            'Доступ до геолокації заборонено назавжди. Увімкніть його в налаштуваннях',
+          ),
+          l10n.tr('Settings', 'Налаштування'),
+          () => _locationService.openAppSettings(),
+        ),
+      LocationAccessStatus.denied || LocationAccessStatus.granted => (
+          l10n.tr(
+            'Allow location access to show your real-time position on the map',
+            'Надайте доступ до геолокації для показу вашої позиції на мапі',
+          ),
+          l10n.tr('Allow', 'Дозволити'),
+          () => _initLocationTracking(
+                requestPermission: true,
+                recenterOnFix: true,
+              ),
+        ),
+    };
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: const Color(0xFF193822),
+        content: Text(message, style: const TextStyle(color: Colors.white)),
+        action: SnackBarAction(
+          label: actionLabel,
+          textColor: AppColors.primary,
+          onPressed: onAction,
+        ),
+      ),
+    );
+  }
 
   @override
   void dispose() {
     _trackingTimer?.cancel();
+    _positionSub?.cancel();
+    _mapEventSub?.cancel();
+    _userLocationNotifier.dispose();
+    _mapController.dispose();
     super.dispose();
   }
 
@@ -51,16 +310,45 @@ class _HomeScreenState extends State<HomeScreen> {
     return '$mm:$ss';
   }
 
+  void _beginRideLocationResolution(double latitude, double longitude) {
+    _locationResolutionStarted = true;
+    final isUkrainian = context.l10nRead.isUk;
+    _pendingLocationResolution = RideLocationResolver.resolveLocationName(
+      latitude: latitude,
+      longitude: longitude,
+      languageCode: isUkrainian ? 'uk' : 'en',
+    ).then((name) {
+      _resolvedRideLocationName = name;
+      return name;
+    });
+  }
+
   void _startTracking() {
     _trackingTimer?.cancel();
     setState(() {
       _isTracking = true;
-      _elapsedSeconds = 0;
+      _resolvedRideLocationName = null;
+      _pendingLocationResolution = null;
+      _locationResolutionStarted = false;
+      _rideTracker.start(
+        initialPoint: _hasRealLocation ? _userLocation : null,
+        initialAltitude: _hasRealLocation ? _lastLocationAltitude : null,
+        initialSampleTimestamp: _hasRealLocation ? _lastLocationTimestamp : null,
+      );
+      if (_hasRealLocation) {
+        _beginRideLocationResolution(
+          _userLocation.latitude,
+          _userLocation.longitude,
+        );
+      }
     });
+    if (_locationStatus != LocationAccessStatus.granted) {
+      _initLocationTracking(requestPermission: true);
+    }
     _trackingTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       setState(() {
-        _elapsedSeconds += 1;
+        _rideTracker.tickSecond();
       });
     });
   }
@@ -68,36 +356,87 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _stopTracking() async {
     _trackingTimer?.cancel();
     _trackingTimer = null;
-    final recordedSeconds = _elapsedSeconds;
+    final summary = _rideTracker.stop();
+    final pendingLocationFuture = _pendingLocationResolution;
+    final cachedLocation = _resolvedRideLocationName;
+    final hadRealLocation = _hasRealLocation;
+    final fallbackPoint = _userLocation;
+    final isUkrainian = context.l10nRead.isUk;
+
     setState(() {
       _isTracking = false;
-      _elapsedSeconds = 0;
+      _resolvedRideLocationName = null;
+      _pendingLocationResolution = null;
+      _locationResolutionStarted = false;
     });
 
-    final durationMinutes = math.max(1, (recordedSeconds / 60).ceil());
-    final estimatedDistance = double.parse(
-      math.max(0.2, recordedSeconds * 0.006).toStringAsFixed(1),
-    );
+    String resolvedLocation;
+    if (cachedLocation != null && cachedLocation.trim().isNotEmpty) {
+      resolvedLocation = cachedLocation;
+    } else if (pendingLocationFuture != null) {
+      final anchor = summary.routePoints.isNotEmpty
+          ? summary.routePoints.first
+          : RoutePoint(
+              lat: fallbackPoint.latitude,
+              lng: fallbackPoint.longitude,
+              timestamp: DateTime.now(),
+            );
+      resolvedLocation = await pendingLocationFuture.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () => RideLocationResolver.formatCoordinates(
+          anchor.lat,
+          anchor.lng,
+        ),
+      );
+    } else if (summary.routePoints.isNotEmpty) {
+      final firstPoint = summary.routePoints.first;
+      resolvedLocation = await RideLocationResolver.resolveLocationName(
+        latitude: firstPoint.lat,
+        longitude: firstPoint.lng,
+        languageCode: isUkrainian ? 'uk' : 'en',
+      );
+    } else if (hadRealLocation) {
+      resolvedLocation = RideLocationResolver.formatCoordinates(
+        fallbackPoint.latitude,
+        fallbackPoint.longitude,
+      );
+    } else {
+      resolvedLocation = RideLocationResolver.unavailableLabel(
+        isUkrainian: isUkrainian,
+      );
+    }
+
+    if (!mounted) return;
     final activeBikeName =
         context.read<GarageProvider>().activeBike?.fullName ??
-        'Trek Marlin 7';
+        BikeDiaryStore.noBikeName;
 
     final savedTitle = await TripFormSheet.show(
       context,
       initialBikeName: activeBikeName,
-      initialLocation: 'Lake Union Loop, Seattle',
-      initialDurationMinutes: durationMinutes,
-      initialDistanceKm: estimatedDistance,
-      recordedDurationLabel: _formatDuration(recordedSeconds),
+      initialLocation: resolvedLocation,
+      initialDurationMinutes: summary.durationMinutes,
+      initialDistanceKm: summary.distanceKm,
+      initialAvgSpeedKmh: summary.avgSpeedKmh,
+      initialMaxSpeedKmh: summary.maxSpeedKmh,
+      initialElevationGainM: summary.elevationGainM,
+      initialStartedAt: summary.startedAt,
+      initialEndedAt: summary.endedAt,
+      recordedDurationLabel: _formatDuration(summary.elapsedSeconds),
+      initialRoutePoints: summary.routePoints,
       autofocusTitle: true,
     );
 
     if (savedTitle != null && savedTitle.isNotEmpty && mounted) {
+      final l10n = context.l10nRead;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: const Color(0xFF193822),
           content: Text(
-            'Trip "$savedTitle" saved to Ride Diary',
+            l10n.tr(
+              'Trip "$savedTitle" saved to Ride Diary',
+              'Поїздку "$savedTitle" збережено у щоденник',
+            ),
             style: const TextStyle(color: Colors.white),
           ),
         ),
@@ -105,55 +444,325 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _pickMarkerVisibility() async {
-    final chosen = await showOptionPickerSheet<_MarkerVisibilityMode>(
-      context: context,
-      title: 'Marker Visibility',
-      selectedValue: _markerVisibility,
-      items: const [
-        OptionPickerItem<_MarkerVisibilityMode>(
-          value: _MarkerVisibilityMode.all,
-          label: 'Show All',
-          subtitle: 'Map markers, chips & Add Marker button',
-          icon: Icons.layers_rounded,
-        ),
-        OptionPickerItem<_MarkerVisibilityMode>(
-          value: _MarkerVisibilityMode.markersOnly,
-          label: 'Markers Only',
-          subtitle: 'Keep pins on map, hide chips & Add Marker',
-          icon: Icons.place_outlined,
-        ),
-        OptionPickerItem<_MarkerVisibilityMode>(
-          value: _MarkerVisibilityMode.hidden,
-          label: 'Hide All',
-          subtitle: 'Hide all markers and marker controls',
-          icon: Icons.layers_clear_outlined,
-        ),
-      ],
-    );
+  List<MapMarkerModel> _filteredMarkers(List<MapMarkerModel> source) {
+    return switch (_markerAccessFilter) {
+      _MarkerAccessFilter.all => source,
+      _MarkerAccessFilter.publicOnly => source
+          .where((m) => m.visibility == MarkerVisibility.public)
+          .toList(),
+      _MarkerAccessFilter.privateOnly => source
+          .where((m) => m.visibility == MarkerVisibility.private)
+          .toList(),
+    };
+  }
 
-    if (chosen != null && mounted) {
-      setState(() {
-        _markerVisibility = chosen;
-        if (chosen != _MarkerVisibilityMode.all) {
-          _isPlacingMarker = false;
-        }
-      });
+  Future<void> _pickMarkerVisibility() async {
+    final l10n = context.l10nRead;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF121713),
+      barrierColor: Colors.black.withValues(alpha: 0.72),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (ctx) {
+        final maxHeight = MediaQuery.of(ctx).size.height * 0.78;
+        return StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            return SafeArea(
+              top: false,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxHeight),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 38,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF3E4940),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            l10n.tr(
+                              'Marker Visibility',
+                              'Видимість маркерів',
+                            ),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 19,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          GestureDetector(
+                            onTap: () => Navigator.of(ctx).pop(),
+                            behavior: HitTestBehavior.opaque,
+                            child: const Padding(
+                              padding: EdgeInsets.all(4),
+                              child: Icon(
+                                Icons.close_rounded,
+                                color: Colors.white,
+                                size: 22,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      Flexible(
+                        child: SingleChildScrollView(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                l10n.tr(
+                                  'DISPLAY MODE',
+                                  'РЕЖИМ ВІДОБРАЖЕННЯ',
+                                ),
+                                style: const TextStyle(
+                                  color: AppColors.textSecondary,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 0.7,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              OptionPickerListCard<_MarkerVisibilityMode>(
+                                physics: const NeverScrollableScrollPhysics(),
+                                selectedValue: _markerVisibility,
+                                items: [
+                                  OptionPickerItem<_MarkerVisibilityMode>(
+                                    value: _MarkerVisibilityMode.all,
+                                    label: l10n.tr('Show All', 'Показати все'),
+                                    subtitle: l10n.tr(
+                                      'Map markers, chips & Add Marker button',
+                                      'Маркери на мапі, підказки та кнопка додавання',
+                                    ),
+                                    icon: Icons.layers_rounded,
+                                  ),
+                                  OptionPickerItem<_MarkerVisibilityMode>(
+                                    value: _MarkerVisibilityMode.markersOnly,
+                                    label: l10n.tr(
+                                      'Markers Only',
+                                      'Лише маркери',
+                                    ),
+                                    subtitle: l10n.tr(
+                                      'Keep pins on map, hide chips & Add Marker',
+                                      'Залишити піни на мапі, приховати підказки й кнопку',
+                                    ),
+                                    icon: Icons.place_outlined,
+                                  ),
+                                  OptionPickerItem<_MarkerVisibilityMode>(
+                                    value: _MarkerVisibilityMode.hidden,
+                                    label: l10n.tr('Hide All', 'Приховати все'),
+                                    subtitle: l10n.tr(
+                                      'Hide all markers and marker controls',
+                                      'Приховати всі маркери та керування ними',
+                                    ),
+                                    icon: Icons.layers_clear_outlined,
+                                  ),
+                                ],
+                                onSelected: (val) {
+                                  if (!mounted) return;
+                                  setState(() {
+                                    _markerVisibility = val;
+                                    if (val != _MarkerVisibilityMode.all) {
+                                      _isPlacingMarker = false;
+                                    }
+                                  });
+                                  setSheetState(() {});
+                                },
+                              ),
+                              const SizedBox(height: 16),
+                              Text(
+                                l10n.tr(
+                                  'MARKER FILTER',
+                                  'ЯКІ МАРКЕРИ ПОКАЗУВАТИ',
+                                ),
+                                style: const TextStyle(
+                                  color: AppColors.textSecondary,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 0.7,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              OptionPickerListCard<_MarkerAccessFilter>(
+                                physics: const NeverScrollableScrollPhysics(),
+                                selectedValue: _markerAccessFilter,
+                                items: [
+                                  OptionPickerItem<_MarkerAccessFilter>(
+                                    value: _MarkerAccessFilter.all,
+                                    label: l10n.tr(
+                                      'All Markers',
+                                      'Усі маркери',
+                                    ),
+                                    subtitle: l10n.tr(
+                                      'Show both public and private markers',
+                                      'Показувати публічні та приватні маркери',
+                                    ),
+                                    icon: Icons.select_all_rounded,
+                                  ),
+                                  OptionPickerItem<_MarkerAccessFilter>(
+                                    value: _MarkerAccessFilter.publicOnly,
+                                    label: l10n.tr(
+                                      'Public Markers',
+                                      'Публічні',
+                                    ),
+                                    subtitle: l10n.tr(
+                                      'Show only markers visible to everyone',
+                                      'Показувати лише публічні маркери',
+                                    ),
+                                    icon: Icons.public_rounded,
+                                  ),
+                                  OptionPickerItem<_MarkerAccessFilter>(
+                                    value: _MarkerAccessFilter.privateOnly,
+                                    label: l10n.tr(
+                                      'Private Markers',
+                                      'Приватні',
+                                    ),
+                                    subtitle: l10n.tr(
+                                      'Show only your private markers',
+                                      'Показувати лише ваші приватні маркери',
+                                    ),
+                                    icon: Icons.lock_outline_rounded,
+                                  ),
+                                ],
+                                onSelected: (val) {
+                                  if (!mounted) return;
+                                  setState(() {
+                                    _markerAccessFilter = val;
+                                  });
+                                  setSheetState(() {});
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      PrimaryButton(
+                        text: l10n.tr('Done', 'Готово'),
+                        onPressed: () => Navigator.of(ctx).pop(),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  LatLng _resolveMarkerPoint(MapMarkerModel marker) {
+    if (marker.hasCoordinates) {
+      return LatLng(marker.latitude, marker.longitude);
+    }
+    // Fallback for legacy markers saved with only normalized screen fractions
+    final latOffset = (0.38 - marker.yFraction) * 0.03;
+    final lngOffset = (marker.xFraction - 0.50) * 0.03;
+    return LatLng(
+      _userLocation.latitude + latOffset,
+      _userLocation.longitude + lngOffset,
+    );
+  }
+
+  Future<void> _recenterMap() async {
+    setState(() {
+      _followUserLocation = true;
+    });
+    if (_isMapReady) {
+      _mapController.moveAndRotate(_userLocation, _defaultZoom, 0.0);
+    }
+    if (_locationStatus != LocationAccessStatus.granted || _positionSub == null) {
+      await _initLocationTracking(
+        requestPermission: true,
+        recenterOnFix: true,
+      );
+    } else if (!_hasRealLocation) {
+      final latest = await _locationService.getCurrentPosition(
+        precision: _activePrecision,
+      );
+      if (latest != null) {
+        _applyLocationSample(latest, moveCamera: _followUserLocation);
+      }
     }
   }
 
-  Future<void> _onMapTapToPlace(
-    TapDownDetails details,
-    double width,
-    double height,
-  ) async {
-    if (!_isPlacingMarker || width <= 0 || height <= 0) return;
+  void _zoomBy(double delta) {
+    final camera = _mapController.camera;
+    final nextZoom = (camera.zoom + delta).clamp(_minZoom, _maxZoom);
+    _mapController.move(camera.center, nextZoom);
+  }
 
-    final x = (details.localPosition.dx / width).clamp(0.08, 0.92);
-    final y = (details.localPosition.dy / height).clamp(0.14, 0.62);
-    final dist =
-        (math.sqrt(math.pow(x - 0.48, 2) + math.pow(y - 0.305, 2)) * 4.5)
-            .clamp(0.1, 15.0);
+  double _distanceBetweenPointsKm(LatLng from, LatLng to) {
+    final meters = const Distance().as(LengthUnit.Meter, from, to);
+    return double.parse((meters / 1000.0).toStringAsFixed(1));
+  }
+
+  double _markerDistanceKm(MapMarkerModel marker) {
+    if (!marker.hasCoordinates) {
+      return marker.distanceKm;
+    }
+    return _distanceBetweenPointsKm(
+      _userLocation,
+      LatLng(marker.latitude, marker.longitude),
+    );
+  }
+
+  String _markerChipLabel(MapMarkerModel marker) {
+    final profile = context.maybeWatchProfile();
+    final distanceKm = _markerDistanceKm(marker);
+    final distanceLabel =
+        profile?.formatDistanceValue(distanceKm) ??
+        distanceKm.toStringAsFixed(1);
+    final distanceUnit = profile?.distanceUnit ?? 'km';
+    return '${marker.title} • $distanceLabel $distanceUnit';
+  }
+
+  Future<void> _focusAndOpenMarker(MapMarkerModel marker) async {
+    final target = _resolveMarkerPoint(marker);
+    final currentZoom = _mapController.camera.zoom;
+    setState(() {
+      _followUserLocation = false;
+    });
+    _mapController.move(target, math.max(currentZoom, _defaultZoom));
+    await MarkerFormSheet.show(
+      context,
+      existingMarker: marker,
+      initialDistanceKm: _markerDistanceKm(marker),
+      userLocationListenable: _userLocationNotifier,
+    );
+  }
+
+  Future<void> _onMapTapToPlace(
+    Offset localPosition,
+    LatLng point,
+  ) async {
+    if (!_isPlacingMarker) return;
+
+    final distanceKm = _distanceBetweenPointsKm(_userLocation, point);
+
+    final size = _mapController.camera.nonRotatedSize;
+    final x = size.width > 0
+        ? (localPosition.dx / size.width).clamp(0.05, 0.95)
+        : 0.5;
+    final y = size.height > 0
+        ? (localPosition.dy / size.height).clamp(0.10, 0.85)
+        : 0.4;
 
     setState(() {
       _isPlacingMarker = false;
@@ -163,7 +772,10 @@ class _HomeScreenState extends State<HomeScreen> {
       context,
       initialX: x,
       initialY: y,
-      initialDistanceKm: double.parse(dist.toStringAsFixed(1)),
+      initialLatitude: point.latitude,
+      initialLongitude: point.longitude,
+      initialDistanceKm: distanceKm,
+      userLocationListenable: _userLocationNotifier,
     );
   }
 
@@ -178,95 +790,159 @@ class _HomeScreenState extends State<HomeScreen> {
       body: SizedBox.expand(
         child: Consumer<BikeDiaryProvider>(
           builder: (context, provider, _) {
-            final markers = provider.markers;
+            final markers = _filteredMarkers(provider.markers);
 
             return Stack(
               fit: StackFit.expand,
               children: [
-                // Шар мапи та інтерактивних маркерів
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final w = constraints.maxWidth;
-                    final h = constraints.maxHeight;
-
-                    return Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        Positioned.fill(
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTapDown: _isPlacingMarker
-                                ? (details) => _onMapTapToPlace(details, w, h)
-                                : null,
-                            child: const CustomPaint(
-                              painter: _MapBackgroundPainter(),
-                            ),
+                // Реальна інтерактивна карта світу (OpenStreetMap + FlutterMap)
+                FlutterMap(
+                  mapController: _mapController,
+                  options: MapOptions(
+                    initialCenter: _userLocation,
+                    initialZoom: _defaultZoom,
+                    minZoom: _minZoom,
+                    maxZoom: _maxZoom,
+                    backgroundColor: _isDarkMap
+                        ? const Color(0xFF142017)
+                        : const Color(0xFFE5ECE7),
+                    backgroundGridOptions: null,
+                    cameraConstraint: const CameraConstraint.containLatitude(),
+                    interactionOptions: const InteractionOptions(
+                      flags: InteractiveFlag.all,
+                    ),
+                    onMapReady: () {
+                      _isMapReady = true;
+                      if (_hasRealLocation && _followUserLocation) {
+                        _mapController.move(_userLocation, _defaultZoom);
+                      }
+                    },
+                  ),
+                  children: [
+                    ColorFiltered(
+                      colorFilter: _isDarkMap
+                          ? AppMapDefaults.darkMapColorFilter
+                          : _identityColorFilter,
+                      child: TileLayer(
+                        urlTemplate: AppMapDefaults.osmTileUrlTemplate,
+                        userAgentPackageName:
+                            AppMapDefaults.userAgentPackageName,
+                        maxNativeZoom: 19,
+                        tileProvider: _tileProvider,
+                      ),
+                    ),
+                    if (_rideTracker.polylinePoints.length >= 2)
+                      PolylineLayer(
+                        polylines: [
+                          Polyline(
+                            points: _rideTracker.polylinePoints,
+                            strokeWidth: 4.5,
+                            color: AppColors.primary,
                           ),
-                        ),
-
+                        ],
+                      ),
+                    if (_hasRealLocation && _locationAccuracyMeters > 0)
+                      CircleLayer(
+                        circles: [
+                          CircleMarker(
+                            point: _userLocation,
+                            radius: _locationAccuracyMeters.clamp(12.0, 120.0),
+                            useRadiusInMeter: true,
+                            color: AppColors.primary.withValues(alpha: 0.14),
+                            borderStrokeWidth: 1.5,
+                            borderColor: AppColors.primary.withValues(alpha: 0.45),
+                          ),
+                        ],
+                      ),
+                    MarkerLayer(
+                      markers: [
                         // Маркер: Поточна позиція користувача (біле кільце + зелена точка)
-                        Positioned(
-                          top: h * 0.305,
-                          left: w * 0.48,
+                        Marker(
+                          key: const ValueKey('user-location-marker'),
+                          point: _userLocation,
+                          width: 36,
+                          height: 36,
+                          alignment: Alignment.center,
                           child: IgnorePointer(
-                            child: Container(
-                              width: 18,
-                              height: 18,
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                shape: BoxShape.circle,
-                                boxShadow: [
-                                  BoxShadow(
-                                    color:
-                                        AppColors.primary.withValues(alpha: 0.6),
-                                    blurRadius: 10,
-                                    spreadRadius: 2,
-                                  ),
-                                ],
-                              ),
-                              child: Center(
-                                child: Container(
-                                  width: 10,
-                                  height: 10,
-                                  decoration: const BoxDecoration(
-                                    color: AppColors.primary,
-                                    shape: BoxShape.circle,
+                            child: Center(
+                              child: Container(
+                                width: 18,
+                                height: 18,
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  shape: BoxShape.circle,
+                                  boxShadow: [
+                                    const BoxShadow(
+                                      color: Color(0x55000000),
+                                      blurRadius: 6,
+                                    ),
+                                    BoxShadow(
+                                      color: AppColors.primary
+                                          .withValues(alpha: 0.6),
+                                      blurRadius: 10,
+                                      spreadRadius: 2,
+                                    ),
+                                  ],
+                                ),
+                                child: Center(
+                                  child: Container(
+                                    width: 10,
+                                    height: 10,
+                                    decoration: const BoxDecoration(
+                                      color: AppColors.primary,
+                                      shape: BoxShape.circle,
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-
                         // Користувацькі та стандартні маркери на мапі
                         if (showPins)
                           ...markers.map((marker) {
-                            final left =
-                                (marker.xFraction * w - 16).clamp(8.0, w - 40.0);
-                            final top =
-                                (marker.yFraction * h - 16).clamp(8.0, h - 40.0);
-                            return Positioned(
-                              left: left,
-                              top: top,
+                            return Marker(
+                              key: ValueKey('map-marker-${marker.id}'),
+                              point: _resolveMarkerPoint(marker),
+                              width: 40,
+                              height: 40,
+                              alignment: Alignment.center,
                               child: IgnorePointer(
                                 ignoring: _isPlacingMarker,
                                 child: GestureDetector(
                                   onTap: () => MarkerFormSheet.show(
                                     context,
                                     existingMarker: marker,
+                                    initialDistanceKm:
+                                        _markerDistanceKm(marker),
+                                    userLocationListenable:
+                                        _userLocationNotifier,
                                   ),
-                                  child: _buildMapMarker(
-                                    icon: marker.type.icon,
-                                    bgColor: marker.type.color,
-                                    iconColor: Colors.black,
+                                  child: Center(
+                                    child: _buildMapMarker(
+                                      icon: marker.type.icon,
+                                      bgColor: marker.type.color,
+                                      iconColor: Colors.black,
+                                    ),
                                   ),
                                 ),
                               ),
                             );
                           }),
                       ],
-                    );
-                  },
+                    ),
+                    if (_isPlacingMarker)
+                      Positioned.fill(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.translucent,
+                          onTapUp: (details) {
+                            final point = _mapController.camera
+                                .screenOffsetToLatLng(details.localPosition);
+                            _onMapTapToPlace(details.localPosition, point);
+                          },
+                        ),
+                      ),
+                  ],
                 ),
 
                 // Основний шар інтерфейсу користувача
@@ -276,116 +952,159 @@ class _HomeScreenState extends State<HomeScreen> {
                       horizontal: 14.0,
                       vertical: 10.0,
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    child: Stack(
+                      fit: StackFit.expand,
                       children: [
-                        // ВЕРХНІЙ РЯД: Ready to ride + круглі кнопки праворуч
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                _buildReadyToRideChip(),
-                                if (_isPlacingMarker) ...[
-                                  const SizedBox(height: 8),
-                                  _buildPlacementBanner(),
-                                ],
-                              ],
-                            ),
-                            Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                _buildCircularControl(
-                                  icon: Icons.filter_center_focus_rounded,
-                                ),
-                                const SizedBox(height: 10),
-                                _buildCircularControl(
-                                  icon: Icons.layers_rounded,
-                                  onTap: _pickMarkerVisibility,
-                                  borderColor: switch (_markerVisibility) {
-                                    _MarkerVisibilityMode.all =>
-                                      const Color(0xFF26382A),
-                                    _MarkerVisibilityMode.markersOnly =>
-                                      AppColors.primary,
-                                    _MarkerVisibilityMode.hidden =>
-                                      AppColors.textSecondary,
-                                  },
-                                  iconColor: switch (_markerVisibility) {
-                                    _MarkerVisibilityMode.all => Colors.white,
-                                    _MarkerVisibilityMode.markersOnly =>
-                                      AppColors.primary,
-                                    _MarkerVisibilityMode.hidden =>
-                                      AppColors.textSecondary,
-                                  },
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-
-                        // Відштовхує елементи вниз
-                        const Spacer(),
-
-                        // СЕРЕДНІЙ РЯД: Плашки відстаней ліворуч та Add Marker праворуч
-                        if (showMarkerHud) ...[
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.end,
+                        // ВЕРХНІЙ ЛІВИЙ КУТ: Ready to ride + підказка розміщення
+                        Positioned(
+                          top: 0,
+                          left: 0,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              Expanded(
-                                child: ConstrainedBox(
-                                  constraints:
-                                      const BoxConstraints(maxHeight: 112),
-                                  child: SingleChildScrollView(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        for (int i = 0;
-                                            i < markers.length;
-                                            i++) ...[
-                                          if (i > 0) const SizedBox(height: 6),
-                                          GestureDetector(
-                                            onTap: () => MarkerFormSheet.show(
-                                              context,
-                                              existingMarker: markers[i],
-                                            ),
-                                            child: _buildDistanceChip(
-                                              icon: markers[i].type.icon,
-                                              iconColor: markers[i].type.color,
-                                              title: markers[i].chipLabel,
-                                            ),
-                                          ),
-                                        ],
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              _buildAddMarkerButton(),
+                              _buildReadyToRideChip(),
+                              if (_isPlacingMarker) ...[
+                                const SizedBox(height: 8),
+                                _buildPlacementBanner(),
+                              ],
                             ],
                           ),
-                          const SizedBox(height: 14),
-                        ],
+                        ),
 
-                        // КАРТКА ACTIVE BIKE
-                        _buildActiveBikeCard(context),
+                        // ВЕРХНІЙ ПРАВИЙ КУТ: фокус, шари та масштаб/тема мапи
+                        Positioned(
+                          top: 0,
+                          right: 0,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _buildCircularControl(
+                                icon: Icons.filter_center_focus_rounded,
+                                onTap: _recenterMap,
+                                borderColor:
+                                    (_hasRealLocation && _followUserLocation)
+                                        ? AppColors.primary
+                                        : const Color(0xFF26382A),
+                                iconColor:
+                                    (_hasRealLocation && _followUserLocation)
+                                        ? AppColors.primary
+                                        : Colors.white,
+                              ),
+                              const SizedBox(height: 10),
+                              _buildCircularControl(
+                                icon: Icons.layers_rounded,
+                                onTap: _pickMarkerVisibility,
+                                borderColor: _markerVisibility ==
+                                        _MarkerVisibilityMode.hidden
+                                    ? AppColors.textSecondary
+                                    : ((_markerVisibility !=
+                                                _MarkerVisibilityMode.all ||
+                                            _markerAccessFilter !=
+                                                _MarkerAccessFilter.all)
+                                        ? AppColors.primary
+                                        : const Color(0xFF26382A)),
+                                iconColor: _markerVisibility ==
+                                        _MarkerVisibilityMode.hidden
+                                    ? AppColors.textSecondary
+                                    : ((_markerVisibility !=
+                                                _MarkerVisibilityMode.all ||
+                                            _markerAccessFilter !=
+                                                _MarkerAccessFilter.all)
+                                        ? AppColors.primary
+                                        : Colors.white),
+                              ),
+                              const SizedBox(height: 10),
+                              _buildMapUtilityCapsule(),
+                            ],
+                          ),
+                        ),
 
-                        if (_isTracking) ...[
-                          const SizedBox(height: 10),
-                          _buildLiveTrackingBanner(),
-                        ],
+                        // НИЖНІЙ ШАР HUD: плашки відстаней, Add Marker, Active Bike і кнопка трекінгу
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (showMarkerHud) ...[
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.end,
+                                  children: [
+                                    Expanded(
+                                      child: ConstrainedBox(
+                                        constraints: BoxConstraints(
+                                          maxHeight: _isTracking ? 74 : 112,
+                                        ),
+                                        child: SingleChildScrollView(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              for (int i = 0;
+                                                  i < markers.length;
+                                                  i++) ...[
+                                                if (i > 0)
+                                                  const SizedBox(height: 6),
+                                                GestureDetector(
+                                                  onTap: () =>
+                                                      _focusAndOpenMarker(
+                                                        markers[i],
+                                                      ),
+                                                  child: _buildDistanceChip(
+                                                    icon: markers[i].type.icon,
+                                                    iconColor:
+                                                        markers[i].type.color,
+                                                    title: _markerChipLabel(
+                                                      markers[i],
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    _buildAddMarkerButton(),
+                                  ],
+                                ),
+                                const SizedBox(height: 14),
+                              ],
 
-                        const SizedBox(height: 12),
+                              // КАРТКА ACTIVE BIKE + атрибуція мапи праворуч
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Expanded(
+                                    child: Align(
+                                      alignment: Alignment.bottomLeft,
+                                      child: _buildActiveBikeCard(context),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  _buildOsmAttributionBadge(),
+                                ],
+                              ),
 
-                        // ГОЛОВНА КНОПКА START / STOP TRACKING
-                        _buildTrackingButton(),
+                              if (_isTracking) ...[
+                                const SizedBox(height: 10),
+                                _buildLiveTrackingBanner(),
+                              ],
 
-                        const SizedBox(height: 6),
+                              const SizedBox(height: 12),
+
+                              // ГОЛОВНА КНОПКА START / STOP TRACKING
+                              _buildTrackingButton(),
+
+                              const SizedBox(height: 6),
+                            ],
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -438,7 +1157,9 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           const SizedBox(width: 8),
           Text(
-            _isTracking ? 'Recording ride' : 'Ready to ride',
+            _isTracking
+                ? context.l10n.tr('Recording ride', 'Запис поїздки')
+                : context.l10n.tr('Ready to ride', 'Готовий до поїздки'),
             style: const TextStyle(
               color: Colors.white,
               fontSize: 13,
@@ -467,9 +1188,12 @@ class _HomeScreenState extends State<HomeScreen> {
             size: 16,
           ),
           const SizedBox(width: 6),
-          const Text(
-            'Tap map to place marker',
-            style: TextStyle(
+          Text(
+            context.l10n.tr(
+              'Tap map to place marker',
+              'Натисніть на мапу для маркера',
+            ),
+            style: const TextStyle(
               color: Colors.white,
               fontSize: 12,
               fontWeight: FontWeight.w600,
@@ -478,9 +1202,9 @@ class _HomeScreenState extends State<HomeScreen> {
           const SizedBox(width: 8),
           GestureDetector(
             onTap: () => setState(() => _isPlacingMarker = false),
-            child: const Text(
-              'Cancel',
-              style: TextStyle(
+            child: Text(
+              context.l10n.cancel,
+              style: const TextStyle(
                 color: AppColors.primary,
                 fontSize: 12,
                 fontWeight: FontWeight.bold,
@@ -524,6 +1248,86 @@ class _HomeScreenState extends State<HomeScreen> {
             color: iconColor,
             size: 20,
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMapUtilityCapsule() {
+    return Container(
+      width: 44,
+      decoration: BoxDecoration(
+        color: const Color(0xFF142017),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: const Color(0xFF26382A),
+          width: 1.0,
+        ),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x40000000),
+            blurRadius: 8,
+            offset: Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildCapsuleAction(
+            icon: Icons.add_rounded,
+            onTap: () => _zoomBy(1.0),
+          ),
+          const Divider(height: 1, thickness: 1, color: Color(0xFF26382A)),
+          _buildCapsuleAction(
+            icon: Icons.remove_rounded,
+            onTap: () => _zoomBy(-1.0),
+          ),
+          const Divider(height: 1, thickness: 1, color: Color(0xFF26382A)),
+          _buildCapsuleAction(
+            icon: _isDarkMap
+                ? Icons.light_mode_outlined
+                : Icons.dark_mode_outlined,
+            iconColor: _isDarkMap ? Colors.white : AppColors.primary,
+            onTap: () => setState(() => _isDarkMap = !_isDarkMap),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCapsuleAction({
+    required IconData icon,
+    required VoidCallback onTap,
+    Color iconColor = Colors.white,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(22),
+      child: SizedBox(
+        width: 44,
+        height: 34,
+        child: Center(
+          child: Icon(icon, color: iconColor, size: 18),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOsmAttributionBadge() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: const Color(0xCC142017),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFF26382A)),
+      ),
+      child: const Text(
+        '© OpenStreetMap',
+        style: TextStyle(
+          color: AppColors.textSecondary,
+          fontSize: 10,
+          fontWeight: FontWeight.w500,
         ),
       ),
     );
@@ -615,7 +1419,9 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             const SizedBox(width: 5),
             Text(
-              _isPlacingMarker ? 'Cancel Place' : 'Add Marker',
+              _isPlacingMarker
+                  ? context.l10n.tr('Cancel Place', 'Скасувати')
+                  : context.l10n.tr('Add Marker', 'Додати маркер'),
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 12,
@@ -630,22 +1436,40 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _pickActiveBike(BuildContext context) async {
     final garage = context.read<GarageProvider>();
-    if (garage.bikes.isEmpty) return;
+    final l10n = context.l10nRead;
+    final profile = context.maybeReadProfile();
+    final distanceUnit = profile?.distanceUnit ?? 'km';
+
+    final items = <OptionPickerItem<String>>[
+      ...garage.bikes.map((b) {
+        final mileage =
+            (profile?.convertDistance(b.mileageKm) ?? b.mileageKm).round();
+        return OptionPickerItem<String>(
+          value: b.id,
+          label: b.fullName,
+          subtitle: '${b.typeLabel} · $mileage $distanceUnit',
+          icon: Icons.directions_bike_rounded,
+        );
+      }),
+      OptionPickerItem<String>(
+        value: BikeDiaryStore.noActiveBikeId,
+        label: l10n.withoutBike,
+        subtitle: l10n.tr(
+          'Track rides without linking a bicycle',
+          'Записувати поїздки без прив’язки до велосипеда',
+        ),
+        icon: Icons.do_not_disturb_on_outlined,
+      ),
+    ];
 
     final selectedId = await showOptionPickerSheet<String>(
       context: context,
-      title: 'Select Active Bike',
-      selectedValue: garage.activeBike?.id,
-      items: garage.bikes
-          .map(
-            (b) => OptionPickerItem<String>(
-              value: b.id,
-              label: b.fullName,
-              subtitle: '${b.typeLabel} · ${b.mileageKm.round()} km',
-              icon: Icons.directions_bike_rounded,
-            ),
-          )
-          .toList(),
+      title: l10n.tr(
+        'Select Active Bike',
+        'Оберіть активний велосипед',
+      ),
+      selectedValue: garage.activeBike?.id ?? BikeDiaryStore.noActiveBikeId,
+      items: items,
     );
 
     if (selectedId != null && mounted) {
@@ -673,73 +1497,87 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ],
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // Мініатюра велосипеда
-            Container(
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(
-                color: const Color(0xFF0F1712),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: const Color(0xFF243628),
-                  width: 1.0,
-                ),
-              ),
-              child: const Center(
-                child: Icon(
-                  Icons.directions_bike_rounded,
-                  color: Color(0xFF5AC8FA),
-                  size: 22,
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+        child: Consumer<GarageProvider>(
+          builder: (context, garage, _) {
+            final activeBike = garage.activeBike;
+            final activeName =
+                activeBike?.fullName ?? context.l10n.withoutBike;
+            return Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                const Text(
-                  'ACTIVE BIKE',
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 0.8,
-                    color: AppColors.textSecondary,
+                // Мініатюра велосипеда
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0F1712),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: const Color(0xFF243628),
+                      width: 1.0,
+                    ),
+                  ),
+                  child: Center(
+                    child: Icon(
+                      activeBike != null
+                          ? Icons.directions_bike_rounded
+                          : Icons.do_not_disturb_on_outlined,
+                      color: activeBike != null
+                          ? const Color(0xFF5AC8FA)
+                          : AppColors.textSecondary,
+                      size: 22,
+                    ),
                   ),
                 ),
-                const SizedBox(height: 2),
-                Consumer<GarageProvider>(
-                  builder: (context, garage, _) {
-                    final activeName =
-                        garage.activeBike?.fullName ?? 'Trek Marlin 7';
-                    return Text(
-                      activeName,
-                      style: const TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white,
+                const SizedBox(width: 12),
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        context.l10n.tr('ACTIVE BIKE', 'АКТИВНИЙ ВЕЛОСИПЕД'),
+                        style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 0.8,
+                          color: AppColors.textSecondary,
+                        ),
                       ),
-                    );
-                  },
+                      const SizedBox(height: 2),
+                      Text(
+                        activeName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                const Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  color: AppColors.textSecondary,
+                  size: 20,
                 ),
               ],
-            ),
-            const SizedBox(width: 10),
-            const Icon(
-              Icons.keyboard_arrow_down_rounded,
-              color: AppColors.textSecondary,
-              size: 20,
-            ),
-          ],
+            );
+          },
         ),
       ),
     );
   }
 
   Widget _buildLiveTrackingBanner() {
-    final distanceLabel = (_elapsedSeconds * 0.006).toStringAsFixed(1);
+    final profile = context.maybeWatchProfile();
+    final distanceKm = _rideTracker.distanceMeters / 1000.0;
+    final distanceLabel =
+        profile?.formatDistanceValue(distanceKm, decimals: 2) ??
+        distanceKm.toStringAsFixed(2);
+    final distanceUnit = profile?.distanceUnit ?? 'km';
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -769,9 +1607,9 @@ class _HomeScreenState extends State<HomeScreen> {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'ELAPSED TIME',
-                    style: TextStyle(
+                  Text(
+                    context.l10n.tr('ELAPSED TIME', 'ТРИВАЛІСТЬ'),
+                    style: const TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.bold,
                       letterSpacing: 0.8,
@@ -780,7 +1618,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    _formatDuration(_elapsedSeconds),
+                    _formatDuration(_rideTracker.elapsedSeconds),
                     style: const TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.bold,
@@ -795,9 +1633,9 @@ class _HomeScreenState extends State<HomeScreen> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              const Text(
-                'EST. DISTANCE',
-                style: TextStyle(
+              Text(
+                context.l10n.tr('DISTANCE', 'ВІДСТАНЬ'),
+                style: const TextStyle(
                   fontSize: 10,
                   fontWeight: FontWeight.bold,
                   letterSpacing: 0.8,
@@ -806,7 +1644,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const SizedBox(height: 2),
               Text(
-                '$distanceLabel km',
+                '$distanceLabel $distanceUnit',
                 style: const TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.bold,
@@ -827,7 +1665,9 @@ class _HomeScreenState extends State<HomeScreen> {
     final icon = _isTracking
         ? Icons.stop_circle_outlined
         : Icons.play_circle_outline_rounded;
-    final label = _isTracking ? 'Stop Tracking' : 'Start Tracking';
+    final label = _isTracking
+        ? context.l10n.tr('Stop Tracking', 'Зупинити трекінг')
+        : context.l10n.tr('Start Tracking', 'Почати трекінг');
 
     return SizedBox(
       width: double.infinity,
@@ -890,99 +1730,4 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
-}
-
-/// Малювальник векторної стилізованої мапи у темних тонах
-class _MapBackgroundPainter extends CustomPainter {
-  const _MapBackgroundPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final w = size.width;
-    final h = size.height;
-
-    // Фонове заповнення
-    final bgPaint = Paint()..color = const Color(0xFF142017);
-    canvas.drawRect(Rect.fromLTWH(0, 0, w, h), bgPaint);
-
-    // Міські квартали / парки (заокруглені полігони)
-    final blockPaint1 = Paint()..color = const Color(0xFF1D2E23);
-    final blockPaint2 = Paint()..color = const Color(0xFF18261C);
-
-    // Верхній лівий квартал
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Rect.fromLTWH(w * 0.12, h * 0.08, w * 0.28, h * 0.14),
-        const Radius.circular(24),
-      ),
-      blockPaint1,
-    );
-
-    // Верхній правий квартал
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Rect.fromLTWH(w * 0.55, h * 0.07, w * 0.36, h * 0.13),
-        const Radius.circular(24),
-      ),
-      blockPaint2,
-    );
-
-    // Середній лівий квартал
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Rect.fromLTWH(w * 0.12, h * 0.34, w * 0.30, h * 0.14),
-        const Radius.circular(24),
-      ),
-      blockPaint2,
-    );
-
-    // Середній правий квартал
-    canvas.save();
-    canvas.translate(w * 0.72, h * 0.38);
-    canvas.rotate(0.12);
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Rect.fromCenter(
-          center: Offset.zero,
-          width: w * 0.34,
-          height: h * 0.18,
-        ),
-        const Radius.circular(28),
-      ),
-      blockPaint1,
-    );
-    canvas.restore();
-
-    // Сітка доріг
-    final roadPaint = Paint()
-      ..color = const Color(0xFF2C3E31)
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-
-    // Головна діагональна дорога зліва направо
-    roadPaint.strokeWidth = 20;
-    final path1 = Path()
-      ..moveTo(-20, h * 0.24)
-      ..lineTo(w * 0.44, h * 0.19)
-      ..lineTo(w + 20, h * 0.14);
-    canvas.drawPath(path1, roadPaint);
-
-    // Вертикальна дорога
-    roadPaint.strokeWidth = 24;
-    final path2 = Path()
-      ..moveTo(w * 0.48, -20)
-      ..lineTo(w * 0.40, h * 0.35)
-      ..lineTo(w * 0.32, h + 20);
-    canvas.drawPath(path2, roadPaint);
-
-    // З'єднувальна дорога через центр
-    roadPaint.strokeWidth = 14;
-    final path3 = Path()
-      ..moveTo(w * 0.36, h * 0.42)
-      ..lineTo(w * 0.75, h * 0.54);
-    canvas.drawPath(path3, roadPaint);
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

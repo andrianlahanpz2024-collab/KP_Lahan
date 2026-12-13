@@ -81,92 +81,10 @@ Future<T?> showOptionPickerSheet<T>({
                 ),
                 const SizedBox(height: 14),
                 Flexible(
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF141915),
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: const Color(0xFF232B25)),
-                    ),
-                    child: ListView.separated(
-                      shrinkWrap: true,
-                      itemCount: items.length,
-                      separatorBuilder: (_, _) => const Divider(
-                        height: 1,
-                        thickness: 1,
-                        color: Color(0xFF1E2620),
-                      ),
-                      itemBuilder: (_, index) {
-                        final item = items[index];
-                        final isSelected = item.value == selectedValue;
-                        return InkWell(
-                          onTap: () => Navigator.of(ctx).pop(item.value),
-                          borderRadius: BorderRadius.vertical(
-                            top: index == 0
-                                ? const Radius.circular(18)
-                                : Radius.zero,
-                            bottom: index == items.length - 1
-                                ? const Radius.circular(18)
-                                : Radius.zero,
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 15,
-                              vertical: 14,
-                            ),
-                            child: Row(
-                              children: [
-                                if (item.icon != null) ...[
-                                  Icon(
-                                    item.icon,
-                                    color: isSelected
-                                        ? AppColors.primary
-                                        : AppColors.textSecondary,
-                                    size: 20,
-                                  ),
-                                  const SizedBox(width: 12),
-                                ],
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        item.label,
-                                        style: TextStyle(
-                                          color: isSelected
-                                              ? AppColors.primary
-                                              : Colors.white,
-                                          fontSize: 15,
-                                          fontWeight: isSelected
-                                              ? FontWeight.bold
-                                              : FontWeight.w500,
-                                        ),
-                                      ),
-                                      if (item.subtitle != null) ...[
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          item.subtitle!,
-                                          style: const TextStyle(
-                                            color: AppColors.textSecondary,
-                                            fontSize: 12,
-                                          ),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-                                if (isSelected)
-                                  const Icon(
-                                    Icons.check_rounded,
-                                    color: AppColors.primary,
-                                    size: 20,
-                                  ),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    ),
+                  child: OptionPickerListCard<T>(
+                    items: items,
+                    selectedValue: selectedValue,
+                    onSelected: (val) => Navigator.of(ctx).pop(val),
                   ),
                 ),
               ],
@@ -176,4 +94,107 @@ Future<T?> showOptionPickerSheet<T>({
       );
     },
   );
+}
+
+/// Картка списку опцій із єдиним стилем виділення активного елемента
+class OptionPickerListCard<T> extends StatelessWidget {
+  final List<OptionPickerItem<T>> items;
+  final T? selectedValue;
+  final ValueChanged<T> onSelected;
+  final ScrollPhysics? physics;
+
+  const OptionPickerListCard({
+    super.key,
+    required this.items,
+    required this.selectedValue,
+    required this.onSelected,
+    this.physics,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFF141915),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFF232B25)),
+      ),
+      child: ListView.separated(
+        shrinkWrap: true,
+        physics: physics,
+        itemCount: items.length,
+        separatorBuilder: (_, _) => const Divider(
+          height: 1,
+          thickness: 1,
+          color: Color(0xFF1E2620),
+        ),
+        itemBuilder: (_, index) {
+          final item = items[index];
+          final isSelected = item.value == selectedValue;
+          return InkWell(
+            onTap: () => onSelected(item.value),
+            borderRadius: BorderRadius.vertical(
+              top: index == 0 ? const Radius.circular(18) : Radius.zero,
+              bottom: index == items.length - 1
+                  ? const Radius.circular(18)
+                  : Radius.zero,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 15,
+                vertical: 14,
+              ),
+              child: Row(
+                children: [
+                  if (item.icon != null) ...[
+                    Icon(
+                      item.icon,
+                      color: isSelected
+                          ? AppColors.primary
+                          : AppColors.textSecondary,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 12),
+                  ],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          item.label,
+                          style: TextStyle(
+                            color: isSelected ? AppColors.primary : Colors.white,
+                            fontSize: 15,
+                            fontWeight: isSelected
+                                ? FontWeight.bold
+                                : FontWeight.w500,
+                          ),
+                        ),
+                        if (item.subtitle != null) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            item.subtitle!,
+                            style: const TextStyle(
+                              color: AppColors.textSecondary,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (isSelected)
+                    const Icon(
+                      Icons.check_rounded,
+                      color: AppColors.primary,
+                      size: 20,
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
 }

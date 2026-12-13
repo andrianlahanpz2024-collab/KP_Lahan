@@ -4,6 +4,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/utils/validators.dart';
 import '../../core/widgets/custom_text_field.dart';
 import '../../core/widgets/primary_button.dart';
+import '../../l10n/app_localizations.dart';
 import '../../providers/auth_provider.dart';
 
 /// Модальне вікно відновлення пароля через AuthProvider
@@ -43,23 +44,30 @@ class _ForgotPasswordSheetState extends State<ForgotPasswordSheet> {
       email: _emailController.text.trim(),
     );
     if (!mounted) return;
+    final l10n = context.l10nRead;
     if (success) {
       Navigator.pop(context);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           backgroundColor: AppColors.surfaceInput,
           content: Text(
-            'Reset link sent to your email!',
-            style: TextStyle(color: AppColors.primary),
+            l10n.tr(
+              'Reset link sent to your email!',
+              'Посилання для скидання надіслано на пошту!',
+            ),
+            style: const TextStyle(color: AppColors.primary),
           ),
-          duration: Duration(seconds: 3),
+          duration: const Duration(seconds: 3),
         ),
       );
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: Colors.redAccent,
-          content: Text(auth.errorMessage ?? 'Reset password error'),
+          content: Text(
+            auth.errorMessage ??
+                l10n.tr('Reset password error', 'Помилка скидання пароля'),
+          ),
         ),
       );
     }
@@ -67,6 +75,7 @@ class _ForgotPasswordSheetState extends State<ForgotPasswordSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
     final isLoading = context.watch<AuthProvider>().isLoading;
 
@@ -107,19 +116,22 @@ class _ForgotPasswordSheetState extends State<ForgotPasswordSheet> {
               ),
             ),
             const SizedBox(height: 16),
-            const Text(
-              'Reset Password',
-              style: TextStyle(
+            Text(
+              l10n.tr('Reset Password', 'Скинути пароль'),
+              style: const TextStyle(
                 fontSize: 22,
                 fontWeight: FontWeight.bold,
                 color: AppColors.textPrimary,
               ),
             ),
             const SizedBox(height: 8),
-            const Text(
-              'Enter the email associated with your account and we will send a password reset link.',
+            Text(
+              l10n.tr(
+                'Enter the email associated with your account and we will send a password reset link.',
+                'Введіть пошту, прив’язану до акаунта, і ми надішлемо посилання для скидання пароля.',
+              ),
               textAlign: TextAlign.center,
-              style: TextStyle(
+              style: const TextStyle(
                 fontSize: 14,
                 color: AppColors.textSecondary,
                 height: 1.4,
@@ -127,16 +139,16 @@ class _ForgotPasswordSheetState extends State<ForgotPasswordSheet> {
             ),
             const SizedBox(height: 24),
             CustomTextField(
-              label: 'Email Address',
+              label: l10n.tr('Email Address', 'Ел. пошта'),
               hintText: 'alex.morgan@email.com',
               controller: _emailController,
               prefixIcon: Icons.mail_outline_rounded,
               keyboardType: TextInputType.emailAddress,
-              validator: Validators.validateEmail,
+              validator: (v) => Validators.validateEmail(v, isUk: l10n.isUk),
             ),
             const SizedBox(height: 24),
             PrimaryButton(
-              text: 'Send Reset Link',
+              text: l10n.tr('Send Reset Link', 'Надіслати посилання'),
               icon: Icons.send_rounded,
               isLoading: isLoading,
               onPressed: isLoading ? null : _onSendReset,

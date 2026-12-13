@@ -4,6 +4,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/utils/validators.dart';
 import '../../core/widgets/custom_text_field.dart';
 import '../../core/widgets/primary_button.dart';
+import '../../l10n/app_localizations.dart';
 import '../../providers/auth_provider.dart';
 import 'login_screen.dart';
 
@@ -47,9 +48,13 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
         _isSuccessVisible = true;
       });
     } else {
+      final l10n = context.l10nRead;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(auth.errorMessage ?? 'Reset password error'),
+          content: Text(
+            auth.errorMessage ??
+                l10n.tr('Reset password error', 'Помилка скидання пароля'),
+          ),
           backgroundColor: Colors.redAccent,
         ),
       );
@@ -58,6 +63,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final isLoading = context.watch<AuthProvider>().isLoading;
 
     return Scaffold(
@@ -90,9 +96,9 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                     ),
                   ),
                   const SizedBox(width: 16),
-                  const Text(
-                    'Reset Password',
-                    style: TextStyle(
+                  Text(
+                    l10n.tr('Reset Password', 'Скидання пароля'),
+                    style: const TextStyle(
                       color: AppColors.textPrimary,
                       fontSize: 20,
                       fontWeight: FontWeight.bold,
@@ -128,10 +134,10 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
               const SizedBox(height: 28),
 
               // 3. Заголовок "Forgot your password?"
-              const Text(
-                'Forgot your password?',
+              Text(
+                l10n.tr('Forgot your password?', 'Забули пароль?'),
                 textAlign: TextAlign.center,
-                style: TextStyle(
+                style: const TextStyle(
                   color: AppColors.textPrimary,
                   fontSize: 26,
                   fontWeight: FontWeight.bold,
@@ -141,10 +147,13 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
               const SizedBox(height: 12),
 
               // 4. Опис
-              const Text(
-                'Enter your registered email address and we will\nsend you a link to reset your password.',
+              Text(
+                l10n.tr(
+                  'Enter your registered email address and we will\nsend you a link to reset your password.',
+                  'Введіть вашу електронну пошту, і ми надішлемо\nпосилання для відновлення пароля.',
+                ),
                 textAlign: TextAlign.center,
-                style: TextStyle(
+                style: const TextStyle(
                   color: AppColors.textSecondary,
                   fontSize: 14,
                   height: 1.45,
@@ -158,19 +167,20 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                 key: _formKey,
                 autovalidateMode: _autovalidateMode,
                 child: CustomTextField(
-                  label: 'Email address',
+                  label: l10n.tr('Email address', 'Ел. пошта'),
                   hintText: 'alex.morgan@email.com',
                   controller: _emailController,
                   prefixIcon: Icons.mail_outline_rounded,
                   keyboardType: TextInputType.emailAddress,
-                  validator: Validators.validateEmail,
+                  validator: (v) =>
+                      Validators.validateEmail(v, isUk: l10n.isUk),
                 ),
               ),
               const SizedBox(height: 20),
 
               // 6. Кнопка "Send Reset Link"
               PrimaryButton(
-                text: 'Send Reset Link',
+                text: l10n.tr('Send Reset Link', 'Надіслати посилання'),
                 icon: Icons.send_rounded,
                 isLoading: isLoading,
                 onPressed: isLoading ? null : _onSendResetLink,
@@ -193,34 +203,39 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                       width: 1.0,
                     ),
                   ),
-                  child: const Row(
+                  child: Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      Icon(
+                      const Icon(
                         Icons.check_rounded,
                         color: AppColors.primary,
                         size: 22,
                       ),
-                      SizedBox(width: 14),
+                      const SizedBox(width: 14),
                       Expanded(
                         child: Text.rich(
                           TextSpan(
-                            style: TextStyle(
+                            style: const TextStyle(
                               fontSize: 13,
                               color: Color(0xFFBAC5BC),
                               height: 1.35,
                             ),
                             children: [
                               TextSpan(
-                                text: 'Check your inbox! ',
-                                style: TextStyle(
+                                text: l10n.tr(
+                                  'Check your inbox! ',
+                                  'Перевірте пошту! ',
+                                ),
+                                style: const TextStyle(
                                   fontWeight: FontWeight.bold,
                                   color: AppColors.textPrimary,
                                 ),
                               ),
                               TextSpan(
-                                text:
-                                    'We\'ve sent password\nreset instructions to your email.',
+                                text: l10n.tr(
+                                  'We\'ve sent password\nreset instructions to your email.',
+                                  'Ми надіслали інструкції\nдля скидання пароля.',
+                                ),
                               ),
                             ],
                           ),
@@ -246,9 +261,9 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                     );
                   }
                 },
-                child: const Text(
-                  'Back to Sign In',
-                  style: TextStyle(
+                child: Text(
+                  l10n.tr('Back to Sign In', 'Повернутися до входу'),
+                  style: const TextStyle(
                     color: AppColors.primary,
                     fontSize: 15,
                     fontWeight: FontWeight.w600,

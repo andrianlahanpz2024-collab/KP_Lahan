@@ -1,9 +1,18 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/widgets/media_picker_sheet.dart';
+import '../../core/widgets/sync_error_banner.dart';
+import '../../core/widgets/trip_media_gallery.dart';
+import '../../core/widgets/trip_route_map_preview.dart';
+import '../../l10n/app_localizations.dart';
 import '../../models/bike_diary_models.dart';
 import '../../providers/bike_diary_provider.dart';
+import '../../providers/garage_provider.dart';
+import '../../providers/media_storage_provider.dart';
+import '../../providers/profile_provider.dart';
 import 'ride_diary_screen.dart';
 import 'trip_form_sheet.dart';
 
@@ -29,6 +38,7 @@ class TripDetailsScreen extends StatelessWidget {
   }
 
   Future<void> _confirmDeleteTrip(BuildContext context, TripModel data) async {
+    final l10n = context.l10nRead;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -37,27 +47,30 @@ class TripDetailsScreen extends StatelessWidget {
           borderRadius: BorderRadius.circular(18),
           side: const BorderSide(color: Color(0xFF28322B)),
         ),
-        title: const Text(
-          'Delete Trip?',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        title: Text(
+          l10n.tr('Delete Trip?', 'Видалити поїздку?'),
+          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
         ),
         content: Text(
-          'Are you sure you want to remove "${data.title}" from your Ride Diary?',
+          l10n.tr(
+            'Are you sure you want to remove "${data.title}" from your Ride Diary?',
+            'Ви впевнені, що хочете прибрати "${data.title}" зі щоденника поїздок?',
+          ),
           style: const TextStyle(color: AppColors.textSecondary, fontSize: 13.5),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text(
-              'Cancel',
-              style: TextStyle(color: AppColors.textSecondary),
+            child: Text(
+              l10n.cancel,
+              style: const TextStyle(color: AppColors.textSecondary),
             ),
           ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text(
-              'Delete',
-              style: TextStyle(
+            child: Text(
+              l10n.delete,
+              style: const TextStyle(
                 color: Color(0xFFFF5A5A),
                 fontWeight: FontWeight.bold,
               ),
@@ -68,12 +81,25 @@ class TripDetailsScreen extends StatelessWidget {
     );
 
     if (confirmed == true && context.mounted) {
-      context.read<BikeDiaryProvider>().deleteTrip(data.id);
-      _onGoBack(context);
+      final diaryProvider = context.read<BikeDiaryProvider>();
+      final garageProvider = context.read<GarageProvider>();
+      final ok = await diaryProvider.deleteTrip(data.id);
+      if (!context.mounted) return;
+      if (ok) {
+        await garageProvider.applyTripDistance(
+          bikeId: data.bikeId,
+          bikeName: data.bikeName,
+          distanceDeltaKm: -data.distanceKm,
+        );
+        if (context.mounted) _onGoBack(context);
+      } else {
+        showMutationErrorSnackBar(context, diaryProvider.mutationError);
+      }
     }
   }
 
   Future<void> _editNotesDialog(BuildContext context, TripModel data) async {
+    final l10n = context.l10nRead;
     final controller = TextEditingController(text: data.notes);
     final updatedNotes = await showDialog<String>(
       context: context,
@@ -83,9 +109,9 @@ class TripDetailsScreen extends StatelessWidget {
           borderRadius: BorderRadius.circular(18),
           side: const BorderSide(color: Color(0xFF28322B)),
         ),
-        title: const Text(
-          'Edit Notes & Comments',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        title: Text(
+          l10n.tr('Edit Notes & Comments', 'Редагувати нотатки'),
+          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
         ),
         content: TextField(
           controller: controller,
@@ -104,16 +130,16 @@ class TripDetailsScreen extends StatelessWidget {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text(
-              'Cancel',
-              style: TextStyle(color: AppColors.textSecondary),
+            child: Text(
+              l10n.cancel,
+              style: const TextStyle(color: AppColors.textSecondary),
             ),
           ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
-            child: const Text(
-              'Save',
-              style: TextStyle(
+            child: Text(
+              l10n.save,
+              style: const TextStyle(
                 color: AppColors.primary,
                 fontWeight: FontWeight.bold,
               ),
@@ -124,9 +150,12 @@ class TripDetailsScreen extends StatelessWidget {
     );
 
     if (updatedNotes != null && context.mounted) {
-      context
-          .read<BikeDiaryProvider>()
+      final diaryProvider = context.read<BikeDiaryProvider>();
+      final ok = await diaryProvider
           .updateTrip(data.copyWith(notes: updatedNotes));
+      if (context.mounted && !ok) {
+        showMutationErrorSnackBar(context, diaryProvider.mutationError);
+      }
     }
   }
 
@@ -147,6 +176,7 @@ class TripDetailsScreen extends StatelessWidget {
         },
         child: Consumer<BikeDiaryProvider>(
           builder: (context, provider, _) {
+            final l10n = context.l10n;
             final data = provider.getTripById(tripId);
             if (data == null) {
               return Scaffold(
@@ -154,7 +184,9 @@ class TripDetailsScreen extends StatelessWidget {
                 body: Center(
                   child: ElevatedButton(
                     onPressed: () => _onGoBack(context),
-                    child: const Text('Back to Ride Diary'),
+                    child: Text(
+                      l10n.tr('Back to Ride Diary', 'До щоденника поїздок'),
+                    ),
                   ),
                 ),
               );
@@ -175,20 +207,20 @@ class TripDetailsScreen extends StatelessWidget {
                       const SizedBox(height: 16),
                       _buildHeroMap(context, data),
                       const SizedBox(height: 20),
-                      const Text(
-                        'Ride statistics',
-                        style: TextStyle(
+                      Text(
+                        l10n.tr('Ride statistics', 'Статистика поїздки'),
+                        style: const TextStyle(
                           color: AppColors.textPrimary,
                           fontSize: 16.5,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
                       const SizedBox(height: 12),
-                      _buildStatisticsGrid(data),
+                      _buildStatisticsGrid(context, data),
                       const SizedBox(height: 16),
                       _buildNotesCard(context, data),
                       const SizedBox(height: 18),
-                      _buildMediaSection(),
+                      _buildMediaSection(context, data),
                       const SizedBox(height: 20),
                     ],
                   ),
@@ -222,9 +254,9 @@ class TripDetailsScreen extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 14),
-        const Text(
-          'Trip Details',
-          style: TextStyle(
+        Text(
+          context.l10n.tr('Trip Details', 'Деталі поїздки'),
+          style: const TextStyle(
             color: AppColors.textPrimary,
             fontSize: 22,
             fontWeight: FontWeight.bold,
@@ -250,8 +282,14 @@ class TripDetailsScreen extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          CustomPaint(
-            painter: _TripDetailMapPainter(routeColor: data.accentColor),
+          TripRouteMapPreview(
+            routePoints: data.routePoints,
+            accentColor: data.accentColor,
+            boundsPadding: const EdgeInsets.fromLTRB(28, 56, 28, 76),
+            strokeWidth: 4.2,
+            fallback: CustomPaint(
+              painter: _TripDetailMapPainter(routeColor: data.accentColor),
+            ),
           ),
           Positioned(
             top: 12,
@@ -264,23 +302,23 @@ class TripDetailsScreen extends StatelessWidget {
                   child: InkWell(
                     onTap: () => TripFormSheet.show(context, existingTrip: data),
                     borderRadius: BorderRadius.circular(20),
-                    child: const Padding(
-                      padding: EdgeInsets.symmetric(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
                         horizontal: 13,
                         vertical: 7,
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(
+                          const Icon(
                             Icons.edit_outlined,
                             color: AppColors.primary,
                             size: 15,
                           ),
-                          SizedBox(width: 6),
+                          const SizedBox(width: 6),
                           Text(
-                            'Edit',
-                            style: TextStyle(
+                            context.l10n.edit,
+                            style: const TextStyle(
                               color: Colors.white,
                               fontSize: 12.5,
                               fontWeight: FontWeight.w600,
@@ -336,7 +374,7 @@ class TripDetailsScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    '${data.dateTimeLabel} · ${data.bikeName}',
+                    '${data.dateTimeLabel} · ${context.l10n.bikeDisplayLabel(data.bikeName)}',
                     style: const TextStyle(
                       color: AppColors.textSecondary,
                       fontSize: 11.5,
@@ -371,38 +409,53 @@ class TripDetailsScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildStatisticsGrid(TripModel data) {
+  Widget _buildStatisticsGrid(BuildContext context, TripModel data) {
+    final l10n = context.l10n;
+    final profile = context.maybeWatchProfile();
+    final distanceLabel =
+        profile?.formatDistanceValue(data.distanceKm) ??
+        data.distanceKm.toStringAsFixed(1);
+    final distanceUnit = profile?.distanceUnit ?? 'km';
+    final avgSpeed = profile?.convertSpeed(data.avgSpeedKmh) ?? data.avgSpeedKmh;
+    final maxSpeed = profile?.convertSpeed(data.maxSpeedKmh) ?? data.maxSpeedKmh;
+    final speedUnit = profile?.speedUnit ?? 'km/h';
+    final elevation =
+        (profile?.convertElevation(data.elevationGainM.toDouble()) ??
+                data.elevationGainM.toDouble())
+            .round();
+    final elevationUnit = profile?.elevationUnit ?? 'm';
+
     final stats = <_StatCard>[
       _StatCard(
         icon: Icons.access_time_rounded,
-        label: 'TOTAL TIME',
+        label: l10n.tr('TOTAL TIME', 'ЗАГАЛЬНИЙ ЧАС'),
         value: data.formattedDuration,
       ),
       _StatCard(
         icon: Icons.route_rounded,
         iconColor: AppColors.primary,
-        label: 'DISTANCE',
-        value: '${data.distanceKm.toStringAsFixed(1)} km',
+        label: l10n.tr('DISTANCE', 'ДИСТАНЦІЯ'),
+        value: '$distanceLabel $distanceUnit',
         valueColor: AppColors.primary,
       ),
       _StatCard(
         icon: Icons.speed_rounded,
-        label: 'AVG SPEED',
-        value: '${data.avgSpeedKmh.toStringAsFixed(1)} km/h',
+        label: l10n.tr('AVG SPEED', 'СЕР. ШВИДКІСТЬ'),
+        value: '${avgSpeed.toStringAsFixed(1)} $speedUnit',
       ),
       _StatCard(
         icon: Icons.bolt_rounded,
-        label: 'MAX SPEED',
-        value: '${data.maxSpeedKmh.toStringAsFixed(1)} km/h',
+        label: l10n.tr('MAX SPEED', 'МАКС. ШВИДКІСТЬ'),
+        value: '${maxSpeed.toStringAsFixed(1)} $speedUnit',
       ),
       _StatCard(
         icon: Icons.terrain_outlined,
-        label: 'ELEVATION GAIN',
-        value: '${data.elevationGainM} m',
+        label: l10n.tr('ELEVATION GAIN', 'НАБІР ВИСОТИ'),
+        value: '$elevation $elevationUnit',
       ),
       _StatCard(
         icon: Icons.directions_bike_rounded,
-        label: 'BICYCLE',
+        label: l10n.tr('BICYCLE', 'ВЕЛОСИПЕД'),
         value: data.bikeName,
       ),
     ];
@@ -439,9 +492,9 @@ class TripDetailsScreen extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text(
-                'Notes & Comments',
-                style: TextStyle(
+              Text(
+                context.l10n.tr('Notes & Comments', 'Нотатки та коментарі'),
+                style: const TextStyle(
                   color: AppColors.textPrimary,
                   fontSize: 16,
                   fontWeight: FontWeight.bold,
@@ -449,9 +502,9 @@ class TripDetailsScreen extends StatelessWidget {
               ),
               GestureDetector(
                 onTap: () => _editNotesDialog(context, data),
-                child: const Text(
-                  'Edit',
-                  style: TextStyle(
+                child: Text(
+                  context.l10n.edit,
+                  style: const TextStyle(
                     color: AppColors.primary,
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
@@ -474,26 +527,89 @@ class TripDetailsScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildMediaSection() {
+  Future<void> _addTripMedia(BuildContext context, TripModel data) async {
+    final picked = await pickPhotoOrVideo(
+      context,
+      title: context.l10nRead.tr(
+        'Add Photo or Video',
+        'Додати фото або відео',
+      ),
+    );
+    if (picked == null || !context.mounted) return;
+
+    final storage = context.read<MediaStorageProvider>();
+    final diary = context.read<BikeDiaryProvider>();
+    final uploadedUrl = await storage.uploadTripMedia(
+      tripId: data.id,
+      file: File(picked.file.path),
+      isVideo: picked.isVideo,
+    );
+    if (!context.mounted) return;
+
+    if (uploadedUrl == null) {
+      showMutationErrorSnackBar(context, storage.errorMessage);
+      return;
+    }
+
+    final ok = await diary.updateTrip(
+      data.copyWith(mediaUrls: [...data.mediaUrls, uploadedUrl]),
+    );
+    if (context.mounted && !ok) {
+      showMutationErrorSnackBar(context, diary.mutationError);
+    }
+  }
+
+  Future<void> _removeTripPhoto(
+    BuildContext context,
+    TripModel data,
+    String url,
+  ) async {
+    final diary = context.read<BikeDiaryProvider>();
+    final storage = context.read<MediaStorageProvider>();
+    final nextUrls = List<String>.from(data.mediaUrls)..remove(url);
+    final ok = await diary.updateTrip(data.copyWith(mediaUrls: nextUrls));
+    if (ok) {
+      await storage.deleteFileByUrl(url, tripId: data.id);
+    } else if (context.mounted) {
+      showMutationErrorSnackBar(context, diary.mutationError);
+    }
+  }
+
+  Widget _buildMediaSection(BuildContext context, TripModel data) {
+    final mediaStorage = context.watch<MediaStorageProvider>();
+    final diary = context.watch<BikeDiaryProvider>();
+    final isUploading = mediaStorage.isUploading;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (diary.hasPendingSync)
+          OfflinePendingSyncBanner(
+            pendingCount: diary.pendingMediaCount + diary.pendingTripCount,
+            isSyncing: diary.isSyncingOffline,
+            onSyncPressed: diary.syncPendingOfflineData,
+          ),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text(
-              'Media & Photos',
-              style: TextStyle(
+            Text(
+              context.l10n.tr('Media & Photos', 'Медіа та фото'),
+              style: const TextStyle(
                 color: AppColors.textPrimary,
                 fontSize: 16.5,
                 fontWeight: FontWeight.bold,
               ),
             ),
             GestureDetector(
-              onTap: () {},
-              child: const Text(
-                '+ Add',
-                style: TextStyle(
+              onTap: isUploading ? null : () => _addTripMedia(context, data),
+              child: Text(
+                isUploading
+                    ? context.l10n.tr(
+                        'Uploading ${(mediaStorage.progress * 100).round()}%',
+                        'Завантаження ${(mediaStorage.progress * 100).round()}%',
+                      )
+                    : context.l10n.tr('+ Add', '+ Додати'),
+                style: const TextStyle(
                   color: AppColors.primary,
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
@@ -503,43 +619,56 @@ class TripDetailsScreen extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 12),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(10),
-          child: SizedBox(
-            width: 122,
-            height: 82,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                const CustomPaint(painter: _RideClipThumbnailPainter()),
-                Center(
-                  child: Container(
-                    width: 26,
-                    height: 26,
-                    decoration: const BoxDecoration(
-                      color: Color(0xCCFFFFFF),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      Icons.pause_rounded,
-                      color: Color(0xFF202522),
-                      size: 16,
+        if (data.mediaUrls.isNotEmpty)
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: data.mediaUrls.map((url) {
+              return TripMediaThumbnailTile(
+                url: url,
+                onRemove: () => _removeTripPhoto(context, data, url),
+              );
+            }).toList(),
+          )
+        else
+          InkWell(
+            onTap: isUploading ? null : () => _addTripMedia(context, data),
+            borderRadius: BorderRadius.circular(16),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+              decoration: BoxDecoration(
+                color: const Color(0xFF141815),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: const Color(0xFF222924),
+                  width: 1.0,
+                ),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.perm_media_outlined,
+                    color: AppColors.textSecondary,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      context.l10n.tr(
+                        'No photos or videos added yet',
+                        'Фото чи відео ще не додано',
+                      ),
+                      style: const TextStyle(
+                        color: AppColors.textMuted,
+                        fontSize: 13.5,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 10),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(10),
-          child: const SizedBox(
-            width: 122,
-            height: 82,
-            child: CustomPaint(painter: _SunriseThumbnailPainter()),
-          ),
-        ),
       ],
     );
   }
@@ -710,141 +839,4 @@ class _TripDetailMapPainter extends CustomPainter {
   bool shouldRepaint(covariant _TripDetailMapPainter oldDelegate) {
     return oldDelegate.routeColor != routeColor;
   }
-}
-
-class _RideClipThumbnailPainter extends CustomPainter {
-  const _RideClipThumbnailPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final w = size.width;
-    final h = size.height;
-
-    canvas.drawRect(
-      Rect.fromLTWH(0, 0, w, h),
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Color(0xFF474636),
-            Color(0xFF8B8472),
-            Color(0xFFA69F8F),
-          ],
-        ).createShader(Rect.fromLTWH(0, 0, w, h)),
-    );
-
-    canvas.drawRect(
-      Rect.fromLTWH(0, 0, w, h * 0.28),
-      Paint()..color = const Color(0x66272B1F),
-    );
-
-    final framePaint = Paint()
-      ..color = const Color(0xFFECECE8)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.2
-      ..strokeCap = StrokeCap.round;
-
-    final tirePaint = Paint()
-      ..color = const Color(0xFF282A27)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.0;
-
-    canvas.drawCircle(Offset(w * 0.34, h * 0.56), 14, tirePaint);
-    canvas.drawCircle(Offset(w * 0.72, h * 0.58), 15, tirePaint);
-
-    canvas.drawLine(
-      Offset(w * 0.34, h * 0.56),
-      Offset(w * 0.68, h * 0.26),
-      framePaint,
-    );
-    canvas.drawLine(
-      Offset(w * 0.52, h * 0.54),
-      Offset(w * 0.72, h * 0.58),
-      framePaint,
-    );
-
-    canvas.drawLine(
-      Offset(w * 0.96, h * 0.64),
-      Offset(w * 0.80, h * 0.35),
-      Paint()
-        ..color = const Color(0xFF1D2024)
-        ..strokeWidth = 14
-        ..strokeCap = StrokeCap.round,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
-
-class _SunriseThumbnailPainter extends CustomPainter {
-  const _SunriseThumbnailPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final w = size.width;
-    final h = size.height;
-
-    canvas.drawRect(
-      Rect.fromLTWH(0, 0, w, h),
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            Color(0xFF42546A),
-            Color(0xFFD99452),
-            Color(0xFFF6C873),
-            Color(0xFF534822),
-          ],
-        ).createShader(Rect.fromLTWH(0, 0, w, h)),
-    );
-
-    final sunCenter = Offset(w * 0.32, h * 0.42);
-    canvas.drawCircle(
-      sunCenter,
-      24,
-      Paint()..color = const Color(0x55FFF2B2),
-    );
-    canvas.drawCircle(
-      sunCenter,
-      6,
-      Paint()..color = const Color(0xFFFFFBE6),
-    );
-
-    final hillPath = Path()
-      ..moveTo(0, h * 0.72)
-      ..quadraticBezierTo(w * 0.42, h * 0.58, w * 0.80, h * 0.66)
-      ..lineTo(w, h * 0.62)
-      ..lineTo(w, h)
-      ..lineTo(0, h)
-      ..close();
-
-    canvas.drawPath(
-      hillPath,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            Color(0xFF4A4E24),
-            Color(0xFF282D18),
-          ],
-        ).createShader(Rect.fromLTWH(0, h * 0.55, w, h * 0.45)),
-    );
-
-    final treePaint = Paint()..color = const Color(0xFF1F2217);
-    canvas.drawOval(
-      Rect.fromCenter(center: Offset(w * 0.85, h * 0.54), width: 14, height: 22),
-      treePaint,
-    );
-    canvas.drawOval(
-      Rect.fromCenter(center: Offset(w * 0.50, h * 0.62), width: 10, height: 15),
-      treePaint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

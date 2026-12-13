@@ -5,6 +5,7 @@ import '../../core/utils/validators.dart';
 import '../../core/widgets/app_logo.dart';
 import '../../core/widgets/custom_text_field.dart';
 import '../../core/widgets/primary_button.dart';
+import '../../l10n/app_localizations.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/bike_diary_provider.dart';
 import '../../providers/garage_provider.dart';
@@ -68,10 +69,14 @@ class _RegisterScreenState extends State<RegisterScreen> {
       if (!mounted) return;
       Navigator.pushReplacementNamed(context, '/home');
     } else {
+      final l10n = context.l10nRead;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: Colors.redAccent,
-          content: Text(auth.errorMessage ?? 'Registration error'),
+          content: Text(
+            auth.errorMessage ??
+                l10n.tr('Registration error', 'Помилка реєстрації'),
+          ),
         ),
       );
     }
@@ -79,6 +84,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final isLoading = context.watch<AuthProvider>().isLoading;
 
     return Scaffold(
@@ -106,9 +112,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 ),
               ),
               const SizedBox(height: 8),
-              const Text(
-                'Track every ride. Remember every road.',
-                style: TextStyle(
+              Text(
+                l10n.tr(
+                  'Track every ride. Remember every road.',
+                  'Відстежуй кожну поїздку. Пам’ятай кожну дорогу.',
+                ),
+                style: const TextStyle(
                   color: AppColors.textSecondary,
                   fontSize: 15,
                   fontWeight: FontWeight.w400,
@@ -124,10 +133,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   children: [
                     // Поле "ACCOUNT NAME"
                     CustomTextField(
-                      label: 'ACCOUNT NAME',
+                      label: l10n.tr('ACCOUNT NAME', 'ІМ’Я КОРИСТУВАЧА'),
                       hintText: 'Alex Morgan',
                       controller: _nameController,
-                      validator: Validators.validateName,
+                      validator: (v) =>
+                          Validators.validateName(v, isUk: l10n.isUk),
                       prefixWidget: SizedBox(
                         width: 24,
                         height: 24,
@@ -159,22 +169,24 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
                     // Поле "EMAIL"
                     CustomTextField(
-                      label: 'EMAIL',
+                      label: l10n.tr('EMAIL', 'ЕЛ. ПОШТА'),
                       hintText: 'alex.morgan@email.com',
                       controller: _emailController,
                       prefixIcon: Icons.mail_outline_rounded,
                       keyboardType: TextInputType.emailAddress,
-                      validator: Validators.validateEmail,
+                      validator: (v) =>
+                          Validators.validateEmail(v, isUk: l10n.isUk),
                     ),
                     const SizedBox(height: 14),
 
                     // Поле "PASSWORD"
                     CustomTextField(
-                      label: 'PASSWORD',
+                      label: l10n.tr('PASSWORD', 'ПАРОЛЬ'),
                       controller: _passwordController,
                       prefixIcon: Icons.lock_outline_rounded,
                       isPassword: true,
-                      validator: Validators.validatePassword,
+                      validator: (v) =>
+                          Validators.validatePassword(v, isUk: l10n.isUk),
                     ),
                   ],
                 ),
@@ -183,7 +195,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
               // Кнопка "Create account"
               PrimaryButton(
-                text: 'Create account',
+                text: l10n.tr('Create account', 'Створити акаунт'),
                 icon: Icons.arrow_forward_rounded,
                 isLoading: isLoading,
                 onPressed: isLoading ? null : _onCreateAccount,
@@ -199,9 +211,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     Navigator.pushReplacementNamed(context, '/');
                   }
                 },
-                child: const Text(
-                  'Already have an account? Sign In',
-                  style: TextStyle(
+                child: Text(
+                  l10n.tr(
+                    'Already have an account? Sign In',
+                    'Вже є акаунт? Увійти',
+                  ),
+                  style: const TextStyle(
                     color: AppColors.textSecondary,
                     fontSize: 14,
                   ),

@@ -3,8 +3,13 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/app_bottom_nav.dart';
+import '../../core/widgets/sync_error_banner.dart';
+import '../../core/widgets/trip_route_map_preview.dart';
+import '../../l10n/app_localizations.dart';
 import '../../models/bike_diary_models.dart';
 import '../../providers/bike_diary_provider.dart';
+import '../../providers/profile_provider.dart';
+import '../../repositories/bike_diary_store.dart';
 import '../home/home_screen.dart';
 import 'trip_details_screen.dart';
 
@@ -41,21 +46,26 @@ class _RideDiaryScreenState extends State<RideDiaryScreen> {
     });
   }
 
-  String get _sortLabel {
+  String _sortLabel(AppLocalizations l10n) {
     switch (_sortMode) {
       case _TripSortMode.newestFirst:
-        return 'Newest';
+        return l10n.tr('Newest', 'Найновіші');
       case _TripSortMode.distanceDesc:
-        return 'Distance';
+        return l10n.tr('Distance', 'Дистанція');
       case _TripSortMode.speedDesc:
-        return 'Avg Speed';
+        return l10n.tr('Avg Speed', 'Сер. швидкість');
     }
   }
 
   List<TripModel> _filteredAndSortedTrips(List<TripModel> source) {
     final list = _selectedBikeFilter == 'All'
         ? List<TripModel>.from(source)
-        : source.where((t) => t.bikeName == _selectedBikeFilter).toList();
+        : source.where((t) {
+            if (_selectedBikeFilter == BikeDiaryStore.noBikeName) {
+              return BikeDiaryStore.isNoBikeName(t.bikeName);
+            }
+            return t.bikeName == _selectedBikeFilter;
+          }).toList();
 
     switch (_sortMode) {
       case _TripSortMode.newestFirst:
@@ -87,6 +97,7 @@ class _RideDiaryScreenState extends State<RideDiaryScreen> {
           body: SafeArea(
             child: Consumer<BikeDiaryProvider>(
               builder: (context, provider, _) {
+                final l10n = context.l10n;
                 if (provider.isLoading) {
                   return const Center(
                     child: CircularProgressIndicator(color: AppColors.primary),
@@ -94,13 +105,18 @@ class _RideDiaryScreenState extends State<RideDiaryScreen> {
                 }
                 final allTrips = provider.trips;
                 final visibleTrips = _filteredAndSortedTrips(allTrips);
+                final profile = context.maybeWatchProfile();
 
                 final bikeFilterOptions = <String>{
                   'All',
-                  ...allTrips.map((t) => t.bikeName),
+                  ...allTrips.map(
+                    (t) => BikeDiaryStore.isNoBikeName(t.bikeName)
+                        ? BikeDiaryStore.noBikeName
+                        : t.bikeName,
+                  ),
                 }.toList();
 
-                final rideWord = allTrips.length == 1 ? 'ride' : 'rides';
+                final ridesLabel = l10n.ridesCountLabel(allTrips.length);
 
                 return RefreshIndicator(
                   color: AppColors.primary,
@@ -116,9 +132,23 @@ class _RideDiaryScreenState extends State<RideDiaryScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text(
-                              'Ride Diary',
-                              style: TextStyle(
+                            if (provider.errorMessage != null)
+                              SyncErrorBanner(
+                                message: provider.errorMessage!,
+                                onRetry: () => context
+                                    .read<BikeDiaryProvider>()
+                                    .loadAllData(),
+                              ),
+                            if (provider.hasPendingSync)
+                              OfflinePendingSyncBanner(
+                                pendingCount: provider.pendingMediaCount +
+                                    provider.pendingTripCount,
+                                isSyncing: provider.isSyncingOffline,
+                                onSyncPressed: provider.syncPendingOfflineData,
+                              ),
+                            Text(
+                              l10n.tr('Ride Diary', 'Щоденник поїздок'),
+                              style: const TextStyle(
                                 color: AppColors.textPrimary,
                                 fontSize: 28,
                                 fontWeight: FontWeight.bold,
@@ -127,7 +157,10 @@ class _RideDiaryScreenState extends State<RideDiaryScreen> {
                             ),
                             const SizedBox(height: 3),
                             Text(
-                              'September 2026 · ${allTrips.length} $rideWord',
+                              l10n.tr(
+                                'September 2026 · $ridesLabel',
+                                'Вересень 2026 · $ridesLabel',
+                              ),
                               style: const TextStyle(
                                 color: AppColors.textSecondary,
                                 fontSize: 13.5,
@@ -137,9 +170,9 @@ class _RideDiaryScreenState extends State<RideDiaryScreen> {
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                const Text(
-                                  'Recent trips',
-                                  style: TextStyle(
+                                Text(
+                                  l10n.tr('Recent trips', 'Останні поїздки'),
+                                  style: const TextStyle(
                                     color: AppColors.textPrimary,
                                     fontSize: 17.5,
                                     fontWeight: FontWeight.bold,
@@ -169,7 +202,10 @@ class _RideDiaryScreenState extends State<RideDiaryScreen> {
                                         ),
                                         const SizedBox(width: 5),
                                         Text(
-                                          'Sort: $_sortLabel',
+                                          l10n.tr(
+                                            'Sort: ${_sortLabel(l10n)}',
+                                            'Сорт.: ${_sortLabel(l10n)}',
+                                          ),
                                           style: const TextStyle(
                                             color: AppColors.textSecondary,
                                             fontSize: 11.5,
@@ -215,7 +251,9 @@ class _RideDiaryScreenState extends State<RideDiaryScreen> {
                                           ),
                                         ),
                                         child: Text(
-                                          option,
+                                          option == 'All'
+                                              ? l10n.tr('All', 'Усі')
+                                              : l10n.bikeDisplayLabel(option),
                                           style: TextStyle(
                                             color: selected
                                                 ? AppColors.primary
@@ -252,10 +290,13 @@ class _RideDiaryScreenState extends State<RideDiaryScreen> {
                                 color: const Color(0xFF222924),
                               ),
                             ),
-                            child: const Center(
+                            child: Center(
                               child: Text(
-                                'No recorded trips found.',
-                                style: TextStyle(
+                                l10n.tr(
+                                  'No recorded trips found.',
+                                  'Записаних поїздок не знайдено.',
+                                ),
+                                style: const TextStyle(
                                   color: AppColors.textSecondary,
                                   fontSize: 14,
                                 ),
@@ -292,7 +333,12 @@ class _RideDiaryScreenState extends State<RideDiaryScreen> {
                       padding: const EdgeInsets.fromLTRB(18, 16, 18, 20),
                       sliver: SliverToBoxAdapter(
                         child: _buildMonthlySummaryCard(
-                          totalDistance: provider.totalTripsDistance,
+                          l10n: l10n,
+                          distanceLabel: profile?.formatDistanceValue(
+                                provider.totalTripsDistance,
+                              ) ??
+                              provider.totalTripsDistance.toStringAsFixed(1),
+                          distanceUnit: profile?.distanceUnit ?? 'km',
                           totalDuration: provider.formattedTotalTripsDuration,
                         ),
                       ),
@@ -309,7 +355,9 @@ class _RideDiaryScreenState extends State<RideDiaryScreen> {
   }
 
   Widget _buildMonthlySummaryCard({
-    required double totalDistance,
+    required AppLocalizations l10n,
+    required String distanceLabel,
+    required String distanceUnit,
     required String totalDuration,
   }) {
     return Container(
@@ -336,9 +384,9 @@ class _RideDiaryScreenState extends State<RideDiaryScreen> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'SEPTEMBER TOTAL',
-                style: TextStyle(
+              Text(
+                l10n.tr('SEPTEMBER TOTAL', 'УСЬОГО ЗА ВЕРЕСЕНЬ'),
+                style: const TextStyle(
                   color: AppColors.primary,
                   fontSize: 10.5,
                   fontWeight: FontWeight.bold,
@@ -347,7 +395,7 @@ class _RideDiaryScreenState extends State<RideDiaryScreen> {
               ),
               const SizedBox(height: 4),
               Text(
-                '${totalDistance.toStringAsFixed(1)} km · $totalDuration',
+                '$distanceLabel $distanceUnit · $totalDuration',
                 style: const TextStyle(
                   color: Colors.white,
                   fontSize: 16,
@@ -378,6 +426,13 @@ class _TripCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final profile = context.maybeWatchProfile();
+    final distanceLabel =
+        profile?.formatDistanceValue(trip.distanceKm) ??
+        trip.distanceKm.toStringAsFixed(1);
+    final distanceUnit = profile?.distanceUnit ?? 'km';
+    final avgSpeed = profile?.convertSpeed(trip.avgSpeedKmh) ?? trip.avgSpeedKmh;
     return Material(
       color: const Color(0xFF141815),
       borderRadius: BorderRadius.circular(18),
@@ -447,19 +502,19 @@ class _TripCard extends StatelessWidget {
                       children: [
                         Expanded(
                           child: _TripMetricColumn(
-                            value: '${trip.distanceKm.toStringAsFixed(1)} km',
-                            label: 'DISTANCE',
+                            value: '$distanceLabel $distanceUnit',
+                            label: l10n.tr('DISTANCE', 'ДИСТАНЦІЯ'),
                           ),
                         ),
                         Expanded(
                           child: _TripMetricColumn(
                             value: trip.formattedDuration,
-                            label: 'TIME',
+                            label: l10n.tr('TIME', 'ЧАС'),
                           ),
                         ),
                         _TripMetricColumn(
-                          value: trip.avgSpeedKmh.toStringAsFixed(1),
-                          label: 'AVG.',
+                          value: avgSpeed.toStringAsFixed(1),
+                          label: l10n.tr('AVG.', 'СЕР.'),
                           valueColor: trip.accentColor,
                         ),
                       ],
@@ -480,34 +535,40 @@ class _TripCard extends StatelessWidget {
       child: SizedBox(
         width: 106,
         height: 112,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            CustomPaint(
-              painter: _TripMiniMapPainter(accentColor: trip.accentColor),
-            ),
-            Positioned(
-              left: 8,
-              bottom: 8,
-              child: Container(
-                width: 18,
-                height: 18,
-                decoration: BoxDecoration(
-                  color: const Color(0x992D362F),
-                  borderRadius: BorderRadius.circular(9),
-                ),
-                alignment: Alignment.center,
-                child: const Text(
-                  'B',
-                  style: TextStyle(
-                    color: Color(0xFFB7C2B9),
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w600,
+        child: TripRouteMapPreview(
+          routePoints: trip.routePoints,
+          accentColor: trip.accentColor,
+          boundsPadding: const EdgeInsets.all(14),
+          strokeWidth: 3.2,
+          fallback: Stack(
+            fit: StackFit.expand,
+            children: [
+              CustomPaint(
+                painter: _TripMiniMapPainter(accentColor: trip.accentColor),
+              ),
+              Positioned(
+                left: 8,
+                bottom: 8,
+                child: Container(
+                  width: 18,
+                  height: 18,
+                  decoration: BoxDecoration(
+                    color: const Color(0x992D362F),
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  alignment: Alignment.center,
+                  child: const Text(
+                    'B',
+                    style: TextStyle(
+                      color: Color(0xFFB7C2B9),
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

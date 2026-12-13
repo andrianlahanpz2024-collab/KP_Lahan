@@ -1,9 +1,16 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/widgets/bike_image_display.dart';
+import '../../core/widgets/media_picker_sheet.dart';
 import '../../core/widgets/option_picker_sheet.dart';
+import '../../core/widgets/sync_error_banner.dart';
+import '../../l10n/app_localizations.dart';
 import '../../providers/garage_provider.dart';
+import '../../providers/media_storage_provider.dart';
+import '../../providers/profile_provider.dart';
 
 /// Екран редагування та видалення велосипеда (Update & Delete Bike)
 class EditBikeScreen extends StatefulWidget {
@@ -27,19 +34,26 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
   late String _selectedType;
   late bool _isActive;
   String? _imageAsset;
+  String? _imageUrl;
 
   @override
   void initState() {
     super.initState();
     final bike = context.read<GarageProvider>().getBikeById(widget.bikeId);
+    final profile = context.maybeReadProfile();
+    final distanceUnit = profile?.distanceUnit ?? 'km';
+    final displayWeight = profile?.convertWeight(bike?.weightKg ?? 13.8) ??
+        (bike?.weightKg ?? 13.8);
+    final displayMileage = profile?.convertDistance(bike?.mileageKm ?? 2418) ??
+        (bike?.mileageKm ?? 2418);
     _bikeId = bike?.id ?? '';
     _nameController =
         TextEditingController(text: bike?.fullName ?? 'Trek Marlin 7');
     _weightController = TextEditingController(
-      text: bike != null ? bike.weightKg.toStringAsFixed(1) : '13.8',
+      text: displayWeight.toStringAsFixed(1),
     );
     _mileageController = TextEditingController(
-      text: bike != null ? '${bike.mileageKm.round()} km' : '2,418 km',
+      text: '${displayMileage.round()} $distanceUnit',
     );
     _descriptionController = TextEditingController(
       text: bike?.description ??
@@ -48,6 +62,7 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
     _selectedType = bike?.typeLabel ?? 'Hardtail MTB';
     _isActive = bike?.isActive ?? true;
     _imageAsset = bike?.imageAsset;
+    _imageUrl = bike?.imageUrl;
   }
 
   @override
@@ -65,25 +80,35 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
     }
   }
 
-  void _onSave() {
+  Future<void> _onSave() async {
     final name = _nameController.text.trim();
     if (name.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           backgroundColor: Colors.redAccent,
-          content: Text('Bike name cannot be empty'),
+          content: Text(
+            context.l10nRead.tr(
+              'Bike name cannot be empty',
+              'Назва велосипеда не може бути порожньою',
+            ),
+          ),
         ),
       );
       return;
     }
 
-    final weight = double.tryParse(_weightController.text.trim()) ?? 13.8;
+    final profile = context.maybeReadProfile();
+    final rawWeight = double.tryParse(_weightController.text.trim()) ??
+        (profile?.convertWeight(13.8) ?? 13.8);
+    final weight = profile?.toMetricWeight(rawWeight) ?? rawWeight;
     final mileageRaw =
         _mileageController.text.replaceAll(RegExp(r'[^0-9.]'), '');
-    final mileage = double.tryParse(mileageRaw) ?? 0;
+    final parsedMileage = double.tryParse(mileageRaw) ?? 0;
+    final mileage = profile?.toMetricDistance(parsedMileage) ?? parsedMileage;
 
     if (_bikeId.isNotEmpty) {
-      context.read<GarageProvider>().updateBike(
+      final provider = context.read<GarageProvider>();
+      final ok = await provider.updateBike(
         bikeId: _bikeId,
         fullName: name,
         typeLabel: _selectedType,
@@ -91,12 +116,19 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
         mileageKm: mileage,
         description: _descriptionController.text.trim(),
         isActive: _isActive,
+        imageUrl: _imageUrl,
       );
+      if (!mounted) return;
+      if (!ok) {
+        showMutationErrorSnackBar(context, provider.mutationError);
+        return;
+      }
     }
     _onGoBack();
   }
 
   Future<void> _onDeletePressed() async {
+    final l10n = context.l10nRead;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -105,27 +137,30 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
           borderRadius: BorderRadius.circular(18),
           side: const BorderSide(color: Color(0xFF28322B)),
         ),
-        title: const Text(
-          'Delete Bicycle?',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        title: Text(
+          l10n.tr('Delete Bicycle?', 'Видалити велосипед?'),
+          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
         ),
-        content: const Text(
-          'This will remove the bicycle and its service entries from your garage.',
-          style: TextStyle(color: AppColors.textSecondary, fontSize: 13.5),
+        content: Text(
+          l10n.tr(
+            'This will remove the bicycle and its service entries from your garage.',
+            'Велосипед і всі його записи обслуговування буде видалено з гаража.',
+          ),
+          style: const TextStyle(color: AppColors.textSecondary, fontSize: 13.5),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text(
-              'Cancel',
-              style: TextStyle(color: AppColors.textSecondary),
+            child: Text(
+              l10n.cancel,
+              style: const TextStyle(color: AppColors.textSecondary),
             ),
           ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text(
-              'Delete',
-              style: TextStyle(
+            child: Text(
+              l10n.delete,
+              style: const TextStyle(
                 color: Color(0xFFE85A45),
                 fontWeight: FontWeight.bold,
               ),
@@ -137,7 +172,13 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
 
     if (confirmed == true && mounted) {
       if (_bikeId.isNotEmpty) {
-        context.read<GarageProvider>().deleteBike(_bikeId);
+        final provider = context.read<GarageProvider>();
+        final ok = await provider.deleteBike(_bikeId);
+        if (!mounted) return;
+        if (!ok) {
+          showMutationErrorSnackBar(context, provider.mutationError);
+          return;
+        }
       }
       Navigator.of(context).pop(true);
     }
@@ -145,6 +186,8 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final weightUnit = context.maybeWatchProfile()?.weightUnit ?? 'kg';
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
@@ -177,7 +220,7 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
                         _buildPhotoBanner(),
                         const SizedBox(height: 18),
                         _buildLabeledField(
-                          label: 'BIKE NAME',
+                          label: l10n.tr('BIKE NAME', 'НАЗВА ВЕЛОСИПЕДА'),
                           controller: _nameController,
                         ),
                         const SizedBox(height: 14),
@@ -187,7 +230,10 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
                           children: [
                             Expanded(
                               child: _buildLabeledField(
-                                label: 'WEIGHT IN KG',
+                                label: l10n.tr(
+                                  'WEIGHT IN ${weightUnit.toUpperCase()}',
+                                  'ВАГА (${weightUnit.toUpperCase()})',
+                                ),
                                 controller: _weightController,
                                 keyboardType: const TextInputType.numberWithOptions(
                                   decimal: true,
@@ -197,7 +243,10 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
                             const SizedBox(width: 12),
                             Expanded(
                               child: _buildLabeledField(
-                                label: 'TOTAL INITIAL MILEAGE',
+                                label: l10n.tr(
+                                  'TOTAL INITIAL MILEAGE',
+                                  'ЗАГАЛЬНИЙ ПРОБІГ',
+                                ),
                                 controller: _mileageController,
                               ),
                             ),
@@ -205,7 +254,7 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
                         ),
                         const SizedBox(height: 14),
                         _buildLabeledField(
-                          label: 'DESCRIPTION',
+                          label: l10n.tr('DESCRIPTION', 'ОПИС'),
                           controller: _descriptionController,
                         ),
                         const SizedBox(height: 14),
@@ -222,9 +271,12 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              const Text(
-                                'Set as Active Bike',
-                                style: TextStyle(
+                              Text(
+                                l10n.tr(
+                                  'Set as Active Bike',
+                                  'Зробити активним',
+                                ),
+                                style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 14.5,
                                   fontWeight: FontWeight.w500,
@@ -264,18 +316,18 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
                           borderRadius: BorderRadius.circular(28),
                         ),
                       ),
-                      child: const Row(
+                      child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(
+                          const Icon(
                             Icons.delete_outline_rounded,
                             color: Color(0xFFE85A45),
                             size: 19,
                           ),
-                          SizedBox(width: 8),
+                          const SizedBox(width: 8),
                           Text(
-                            'Delete Bicycle',
-                            style: TextStyle(
+                            l10n.tr('Delete Bicycle', 'Видалити велосипед'),
+                            style: const TextStyle(
                               color: Color(0xFFE85A45),
                               fontSize: 15,
                               fontWeight: FontWeight.bold,
@@ -315,10 +367,10 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
           ),
         ),
         const SizedBox(width: 14),
-        const Expanded(
+        Expanded(
           child: Text(
-            'Edit Bike',
-            style: TextStyle(
+            context.l10n.tr('Edit Bike', 'Редагувати велосипед'),
+            style: const TextStyle(
               color: AppColors.textPrimary,
               fontSize: 21,
               fontWeight: FontWeight.bold,
@@ -327,10 +379,13 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
           ),
         ),
         TextButton(
-          onPressed: _onSave,
-          child: const Text(
-            'Save',
-            style: TextStyle(
+          onPressed: (context.watch<GarageProvider>().isSaving ||
+                  context.watch<MediaStorageProvider>().isUploading)
+              ? null
+              : _onSave,
+          child: Text(
+            context.l10n.save,
+            style: const TextStyle(
               color: AppColors.primary,
               fontSize: 15.5,
               fontWeight: FontWeight.bold,
@@ -341,7 +396,37 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
     );
   }
 
+  Future<void> _pickAndUploadBikePhoto() async {
+    if (_bikeId.isEmpty) return;
+    final picked = await pickImageFromGalleryOrCamera(
+      context,
+      title: context.l10nRead.tr(
+        'Change Bike Photo',
+        'Змінити фото велосипеда',
+      ),
+    );
+    if (picked == null || !mounted) return;
+
+    final storage = context.read<MediaStorageProvider>();
+    final uploadedUrl = await storage.uploadBikePhoto(
+      bikeId: _bikeId,
+      file: File(picked.path),
+    );
+    if (!mounted) return;
+
+    if (uploadedUrl != null) {
+      setState(() {
+        _imageUrl = uploadedUrl;
+      });
+    } else {
+      showMutationErrorSnackBar(context, storage.errorMessage);
+    }
+  }
+
   Widget _buildPhotoBanner() {
+    final storage = context.watch<MediaStorageProvider>();
+    final isUploading = storage.isUploading;
+
     return Container(
       height: 176,
       width: double.infinity,
@@ -357,16 +442,17 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (_imageAsset != null)
-            Image.asset(_imageAsset!, fit: BoxFit.cover)
-          else
-            const Center(
+          BikeImageDisplay(
+            imageUrl: _imageUrl,
+            imageAsset: _imageAsset,
+            fallback: const Center(
               child: Icon(
                 Icons.directions_bike_rounded,
                 size: 64,
                 color: Color(0xFF425446),
               ),
             ),
+          ),
           Container(
             decoration: BoxDecoration(
               gradient: LinearGradient(
@@ -386,7 +472,7 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
               color: const Color(0xBF111813),
               borderRadius: BorderRadius.circular(20),
               child: InkWell(
-                onTap: () {},
+                onTap: isUploading ? null : _pickAndUploadBikePhoto,
                 borderRadius: BorderRadius.circular(20),
                 child: Container(
                   padding: const EdgeInsets.symmetric(
@@ -400,18 +486,33 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
                       width: 1.0,
                     ),
                   ),
-                  child: const Row(
+                  child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
-                        Icons.photo_camera_outlined,
-                        color: AppColors.primary,
-                        size: 15,
-                      ),
-                      SizedBox(width: 6),
+                      if (isUploading)
+                        const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppColors.primary,
+                          ),
+                        )
+                      else
+                        const Icon(
+                          Icons.photo_camera_outlined,
+                          color: AppColors.primary,
+                          size: 15,
+                        ),
+                      const SizedBox(width: 6),
                       Text(
-                        'Change Photo',
-                        style: TextStyle(
+                        isUploading
+                            ? context.l10n.tr(
+                                'Uploading ${(storage.progress * 100).round()}%',
+                                'Завантаження ${(storage.progress * 100).round()}%',
+                              )
+                            : context.l10n.tr('Change Photo', 'Змінити фото'),
+                        style: const TextStyle(
                           color: Colors.white,
                           fontSize: 12.5,
                           fontWeight: FontWeight.w600,
@@ -441,7 +542,7 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '$_selectedType · ${_weightController.text} kg',
+                  '$_selectedType · ${_weightController.text} ${context.maybeWatchProfile()?.weightUnit ?? 'kg'}',
                   style: const TextStyle(
                     color: Color(0xFFBCC7BE),
                     fontSize: 12,
@@ -506,7 +607,7 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
       onTap: () async {
         final chosen = await showOptionPickerSheet<String>(
           context: context,
-          title: 'Select Bike Type',
+          title: context.l10nRead.tr('Select Bike Type', 'Оберіть тип велосипеда'),
           selectedValue: _selectedType,
           items: types
               .map(
@@ -537,9 +638,9 @@ class _EditBikeScreenState extends State<EditBikeScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'BIKE TYPE',
-                    style: TextStyle(
+                  Text(
+                    context.l10n.tr('BIKE TYPE', 'ТИП ВЕЛОСИПЕДА'),
+                    style: const TextStyle(
                       color: AppColors.textSecondary,
                       fontSize: 10.5,
                       fontWeight: FontWeight.w500,

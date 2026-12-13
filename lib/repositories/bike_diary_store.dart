@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../core/theme/app_colors.dart';
 import '../models/bike_diary_models.dart';
@@ -9,6 +10,15 @@ class BikeDiaryStore extends ChangeNotifier {
   }
 
   static final BikeDiaryStore instance = BikeDiaryStore._();
+  static const String noActiveBikeId = '';
+  static const String noBikeName = 'Without bike';
+
+  static bool isNoBikeName(String bikeName) {
+    final normalized = bikeName.trim().toLowerCase();
+    return normalized.isEmpty ||
+        normalized == 'without bike' ||
+        normalized == 'без велосипеда';
+  }
 
   final List<BikeModel> _bikes = [];
   final List<ServiceEntry> _serviceEntries = [];
@@ -25,7 +35,7 @@ class BikeDiaryStore extends ChangeNotifier {
     for (final b in _bikes) {
       if (b.isActive) return b;
     }
-    return _bikes.first;
+    return null;
   }
 
   BikeModel? getBikeById(String? id) {
@@ -131,10 +141,9 @@ class BikeDiaryStore extends ChangeNotifier {
               name: 'Suspension Fork',
               shortName: 'Fork',
               icon: Icons.swap_vert_rounded,
-              currentUsage: 45,
-              limit: 50,
-              defaultLimit: 50,
-              unit: 'hours',
+              currentUsage: 900,
+              limit: 1000,
+              defaultLimit: 1000,
             ),
             BikeComponent(
               id: 'comp-bb',
@@ -314,6 +323,8 @@ class BikeDiaryStore extends ChangeNotifier {
           id: 'marker-1',
           title: 'Water station',
           type: MapMarkerType.water,
+          latitude: 47.6435,
+          longitude: -122.3454,
           xFraction: 0.28,
           yFraction: 0.31,
           distanceKm: 0.8,
@@ -323,6 +334,8 @@ class BikeDiaryStore extends ChangeNotifier {
           id: 'marker-2',
           title: 'Repair shop',
           type: MapMarkerType.repair,
+          latitude: 47.6475,
+          longitude: -122.3257,
           xFraction: 0.74,
           yFraction: 0.24,
           distanceKm: 1.2,
@@ -334,9 +347,11 @@ class BikeDiaryStore extends ChangeNotifier {
   }
 
   void setActiveBike(String bikeId) {
-    if (!_bikes.any((b) => b.id == bikeId)) return;
+    if (bikeId.isNotEmpty && !_bikes.any((b) => b.id == bikeId)) return;
     for (int i = 0; i < _bikes.length; i++) {
-      _bikes[i] = _bikes[i].copyWith(isActive: _bikes[i].id == bikeId);
+      _bikes[i] = _bikes[i].copyWith(
+        isActive: bikeId.isNotEmpty && _bikes[i].id == bikeId,
+      );
     }
     notifyListeners();
   }
@@ -353,11 +368,6 @@ class BikeDiaryStore extends ChangeNotifier {
     bool makeActive = false,
   }) {
     final id = 'bike-${DateTime.now().microsecondsSinceEpoch}';
-    if (makeActive) {
-      for (int i = 0; i < _bikes.length; i++) {
-        _bikes[i] = _bikes[i].copyWith(isActive: false);
-      }
-    }
     final newBike = BikeModel(
       id: id,
       brand: brand.trim(),
@@ -367,14 +377,82 @@ class BikeDiaryStore extends ChangeNotifier {
       year: DateTime.now().year,
       colorName: 'Matte Emerald',
       weightKg: weightKg,
+      initialMileageKm: mileageKm,
       mileageKm: mileageKm,
       isActive: makeActive || _bikes.isEmpty,
       description: 'Custom bicycle added to Bike Diary garage.',
-      components: components,
+      components: components
+          .map((c) => c.copyWith(bikeId: id))
+          .toList(),
     );
-    _bikes.add(newBike);
-    notifyListeners();
+    insertBike(newBike);
     return newBike;
+  }
+
+  /// Додає або замінює велосипед у локальному сховищі з дотриманням одного активного байка
+  void insertBike(BikeModel bike) {
+    if (bike.isActive) {
+      for (int i = 0; i < _bikes.length; i++) {
+        _bikes[i] = _bikes[i].copyWith(isActive: false);
+      }
+    }
+    final index = _bikes.indexWhere((b) => b.id == bike.id);
+    if (index == -1) {
+      _bikes.add(bike);
+    } else {
+      _bikes[index] = bike;
+    }
+    notifyListeners();
+  }
+
+  BikeModel? findBikeByIdOrName({String? bikeId, String? bikeName}) {
+    if ((bikeId == null || bikeId.isEmpty) &&
+        (bikeName == null || isNoBikeName(bikeName))) {
+      return null;
+    }
+    if (bikeId != null && bikeId.isNotEmpty) {
+      for (final b in _bikes) {
+        if (b.id == bikeId) return b;
+      }
+    }
+    if (bikeName != null && bikeName.isNotEmpty) {
+      for (final b in _bikes) {
+        if (b.fullName == bikeName) return b;
+      }
+    }
+    return null;
+  }
+
+  /// Оновлює пробіг велосипеда та його відстежуваних км-компонентів після додавання або видалення поїздки (FR-15, FR-18, FR-19)
+  BikeModel? applyTripDistance({
+    String? bikeId,
+    String? bikeName,
+    required double distanceDeltaKm,
+  }) {
+    if (distanceDeltaKm == 0) return null;
+    final target = findBikeByIdOrName(bikeId: bikeId, bikeName: bikeName);
+    if (target == null) return null;
+
+    final index = _bikes.indexWhere((b) => b.id == target.id);
+    if (index == -1) return null;
+
+    final updatedMileage = math.max(0.0, target.mileageKm + distanceDeltaKm);
+    final updatedComponents = target.components.map((comp) {
+      if (!comp.isTracked || comp.unit != 'km') return comp;
+      final nextUsage = math.max(0.0, comp.currentUsage + distanceDeltaKm);
+      return comp.copyWith(
+        currentUsage: nextUsage,
+        updatedAt: DateTime.now(),
+      );
+    }).toList();
+
+    final updatedBike = target.copyWith(
+      mileageKm: updatedMileage,
+      components: updatedComponents,
+    );
+    _bikes[index] = updatedBike;
+    notifyListeners();
+    return updatedBike;
   }
 
   void updateBike({
@@ -385,6 +463,7 @@ class BikeDiaryStore extends ChangeNotifier {
     required double mileageKm,
     String? description,
     bool? isActive,
+    String? imageUrl,
   }) {
     final index = _bikes.indexWhere((b) => b.id == bikeId);
     if (index == -1) return;
@@ -422,6 +501,7 @@ class BikeDiaryStore extends ChangeNotifier {
           ? description.trim()
           : _bikes[index].description,
       isActive: isActive ?? _bikes[index].isActive,
+      imageUrl: imageUrl ?? _bikes[index].imageUrl,
     );
     notifyListeners();
   }
@@ -443,10 +523,47 @@ class BikeDiaryStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Заміна списків гаража й журналу ТО даними, завантаженими з репозиторію
+  void setBikesAndServiceLogs({
+    List<BikeModel>? bikes,
+    List<ServiceEntry>? serviceLogs,
+  }) {
+    if (bikes != null) {
+      _bikes
+        ..clear()
+        ..addAll(bikes);
+    }
+    if (serviceLogs != null) {
+      _serviceEntries
+        ..clear()
+        ..addAll(serviceLogs);
+    }
+    notifyListeners();
+  }
+
+  /// Заміна списків поїздок та маркерів даними, завантаженими з репозиторію
+  void setTripsAndMarkers({
+    List<TripModel>? trips,
+    List<MapMarkerModel>? markers,
+  }) {
+    if (trips != null) {
+      _trips
+        ..clear()
+        ..addAll(trips);
+    }
+    if (markers != null) {
+      _markers
+        ..clear()
+        ..addAll(markers);
+    }
+    notifyListeners();
+  }
+
   void deleteBike(String bikeId) {
+    final deletedWasActive = _bikes.any((b) => b.id == bikeId && b.isActive);
     _bikes.removeWhere((b) => b.id == bikeId);
     _serviceEntries.removeWhere((e) => e.bikeId == bikeId);
-    if (_bikes.isNotEmpty && !_bikes.any((b) => b.isActive)) {
+    if (deletedWasActive && _bikes.isNotEmpty) {
       _bikes[0] = _bikes[0].copyWith(isActive: true);
     }
     notifyListeners();
@@ -516,7 +633,27 @@ class BikeDiaryStore extends ChangeNotifier {
 
   // ===================== SERVICE CRUD =====================
 
-  void addServiceEntry({
+  ServiceEntry? getServiceEntryById(String entryId) {
+    for (final entry in _serviceEntries) {
+      if (entry.id == entryId) return entry;
+    }
+    return null;
+  }
+
+  void insertServiceEntry(ServiceEntry entry) {
+    final index = _serviceEntries.indexWhere((e) => e.id == entry.id);
+    if (index == -1) {
+      _serviceEntries.insert(0, entry);
+    } else {
+      _serviceEntries[index] = entry;
+    }
+    if (entry.resetCounter) {
+      _resetComponentUsage(entry.bikeId, entry.componentShortName);
+    }
+    notifyListeners();
+  }
+
+  ServiceEntry addServiceEntry({
     required String bikeId,
     required String componentShortName,
     required String workType,
@@ -526,9 +663,14 @@ class BikeDiaryStore extends ChangeNotifier {
     String dateLabel = 'Oct 12, 2026',
   }) {
     final category = _mapWorkTypeToCategory(workType);
+    final bike = getBikeById(bikeId);
+    final matchedComp = bike?.components
+        .where((c) => c.shortName.toLowerCase() == componentShortName.toLowerCase())
+        .firstOrNull;
     final entry = ServiceEntry(
       id: 'srv-${DateTime.now().microsecondsSinceEpoch}',
       bikeId: bikeId,
+      componentId: matchedComp?.id ?? '',
       title: '$componentShortName $workType',
       componentShortName: componentShortName,
       workType: workType,
@@ -538,15 +680,12 @@ class BikeDiaryStore extends ChangeNotifier {
           : notes.trim(),
       date: DateTime.now(),
       dateLabel: dateLabel,
+      mileageAtServiceKm: bike?.mileageKm ?? 0.0,
       cost: cost,
       resetCounter: resetWearCounter,
     );
-    _serviceEntries.insert(0, entry);
-
-    if (resetWearCounter) {
-      _resetComponentUsage(bikeId, componentShortName);
-    }
-    notifyListeners();
+    insertServiceEntry(entry);
+    return entry;
   }
 
   void updateServiceEntry({
@@ -605,6 +744,16 @@ class BikeDiaryStore extends ChangeNotifier {
 
   // ===================== TRIP CRUD =====================
 
+  void insertTrip(TripModel trip) {
+    final index = _trips.indexWhere((t) => t.id == trip.id);
+    if (index == -1) {
+      _trips.insert(0, trip);
+    } else {
+      _trips[index] = trip;
+    }
+    notifyListeners();
+  }
+
   TripModel addTrip({
     required String title,
     required String location,
@@ -616,11 +765,16 @@ class BikeDiaryStore extends ChangeNotifier {
     required int elevationGainM,
     required String notes,
   }) {
+    final now = DateTime.now();
+    final matchedBike = findBikeByIdOrName(bikeName: bikeName);
     final trip = TripModel(
-      id: 'trip-${DateTime.now().microsecondsSinceEpoch}',
+      id: 'trip-${now.microsecondsSinceEpoch}',
+      bikeId: matchedBike?.id ?? '',
       title: title.trim(),
       location: location.trim(),
-      date: DateTime.now(),
+      date: now,
+      startedAt: now.subtract(Duration(minutes: durationMinutes)),
+      endedAt: now,
       dateTimeLabel: 'Just now',
       bikeName: bikeName,
       distanceKm: distanceKm,
@@ -631,8 +785,7 @@ class BikeDiaryStore extends ChangeNotifier {
       notes: notes.trim(),
       accentColor: AppColors.primary,
     );
-    _trips.insert(0, trip);
-    notifyListeners();
+    insertTrip(trip);
     return trip;
   }
 
@@ -650,25 +803,43 @@ class BikeDiaryStore extends ChangeNotifier {
 
   // ===================== MAP MARKER CRUD =====================
 
+  void insertMarker(MapMarkerModel marker) {
+    final index = _markers.indexWhere((m) => m.id == marker.id);
+    if (index == -1) {
+      _markers.add(marker);
+    } else {
+      _markers[index] = marker;
+    }
+    notifyListeners();
+  }
+
   MapMarkerModel addMarker({
     required String title,
     required MapMarkerType type,
     required double xFraction,
     required double yFraction,
     required double distanceKm,
+    double latitude = 0.0,
+    double longitude = 0.0,
     String notes = '',
+    MarkerVisibility visibility = MarkerVisibility.public,
+    String userId = '',
   }) {
     final marker = MapMarkerModel(
       id: 'marker-${DateTime.now().microsecondsSinceEpoch}',
+      userId: userId,
       title: title.trim(),
       type: type,
+      latitude: latitude,
+      longitude: longitude,
       xFraction: xFraction,
       yFraction: yFraction,
       distanceKm: distanceKm,
       notes: notes.trim(),
+      visibility: visibility,
+      createdAt: DateTime.now(),
     );
-    _markers.add(marker);
-    notifyListeners();
+    insertMarker(marker);
     return marker;
   }
 

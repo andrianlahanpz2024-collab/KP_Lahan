@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../theme/app_colors.dart';
+import '../../l10n/app_localizations.dart';
 import '../../screens/diary/ride_diary_screen.dart';
 import '../../screens/garage/garage_screen.dart';
 import '../../screens/home/home_screen.dart';
@@ -82,6 +83,13 @@ class AppBottomNav extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final localizedLabels = [
+      l10n.navGarage,
+      l10n.navMap,
+      l10n.navDiary,
+      l10n.navSettings,
+    ];
     return Container(
       decoration: const BoxDecoration(
         color: Color(0xFF101712),
@@ -128,7 +136,9 @@ class AppBottomNav extends StatelessWidget {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        item.label,
+                        localizedLabels[item.index],
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight:

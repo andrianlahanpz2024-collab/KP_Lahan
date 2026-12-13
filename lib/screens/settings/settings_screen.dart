@@ -1,12 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import '../../config/app_config.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/app_bottom_nav.dart';
 import '../../core/widgets/option_picker_sheet.dart';
+import '../../l10n/app_localizations.dart';
+import '../../models/user_profile_model.dart';
 import '../../providers/auth_provider.dart';
+import '../../providers/garage_provider.dart';
 import '../../providers/profile_provider.dart';
+import '../../services/wear_alert_service.dart';
 import '../auth/login_screen.dart';
+import '../garage/notifications_screen.dart';
 import '../home/home_screen.dart';
 import 'change_password_screen.dart';
 import 'edit_profile_screen.dart';
@@ -30,27 +36,101 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _pickMeasurementUnits(ProfileProvider profile) async {
-    final chosen = await showOptionPickerSheet<bool>(
+    final l10n = context.l10nRead;
+    final chosen = await showOptionPickerSheet<MeasurementUnitSystem>(
       context: context,
-      title: 'Select Measurement Units',
-      selectedValue: profile.useMiles,
-      items: const [
-        OptionPickerItem<bool>(
-          value: false,
-          label: 'Metric • km, kg',
-          subtitle: 'Kilometers, km/h and kilograms',
+      title: l10n.tr('Select Measurement Units', 'Оберіть одиниці виміру'),
+      selectedValue: profile.unitSystem,
+      items: [
+        OptionPickerItem<MeasurementUnitSystem>(
+          value: MeasurementUnitSystem.metricKm,
+          label: l10n.tr('Metric • km, kg', 'Метрична • км, кг'),
+          subtitle: l10n.tr(
+            'Kilometers, km/h and kilograms',
+            'Кілометри, км/год та кілограми',
+          ),
           icon: Icons.straighten_rounded,
         ),
-        OptionPickerItem<bool>(
-          value: true,
-          label: 'Imperial • mi, lbs',
-          subtitle: 'Miles, mph and pounds',
+        OptionPickerItem<MeasurementUnitSystem>(
+          value: MeasurementUnitSystem.metricMeters,
+          label: l10n.tr('Metric • m, kg', 'Метрична • м, кг'),
+          subtitle: l10n.tr(
+            'Meters, km/h and kilograms',
+            'Метри, км/год та кілограми',
+          ),
+          icon: Icons.straighten_rounded,
+        ),
+        OptionPickerItem<MeasurementUnitSystem>(
+          value: MeasurementUnitSystem.imperial,
+          label: l10n.tr('Imperial • mi, lbs', 'Імперська • mi, lbs'),
+          subtitle: l10n.tr(
+            'Miles, mph and pounds',
+            'Милі, миль/год та фунти',
+          ),
           icon: Icons.straighten_rounded,
         ),
       ],
     );
     if (chosen != null && mounted) {
-      await profile.setUseMiles(chosen);
+      await profile.setUnitSystem(chosen);
+    }
+  }
+
+  Future<void> _pickGpsPrecision(ProfileProvider profile) async {
+    final l10n = context.l10nRead;
+    final chosen = await showOptionPickerSheet<GpsPrecision>(
+      context: context,
+      title: l10n.tr('Select GPS Precision', 'Оберіть точність GPS'),
+      selectedValue: profile.gpsPrecision,
+      items: [
+        OptionPickerItem<GpsPrecision>(
+          value: GpsPrecision.highAccuracy,
+          label: l10n.gpsPrecisionTitle(GpsPrecision.highAccuracy),
+          subtitle: l10n.gpsPrecisionSubtitle(GpsPrecision.highAccuracy),
+          icon: Icons.gps_fixed_rounded,
+        ),
+        OptionPickerItem<GpsPrecision>(
+          value: GpsPrecision.balanced,
+          label: l10n.gpsPrecisionTitle(GpsPrecision.balanced),
+          subtitle: l10n.gpsPrecisionSubtitle(GpsPrecision.balanced),
+          icon: Icons.gps_not_fixed_rounded,
+        ),
+        OptionPickerItem<GpsPrecision>(
+          value: GpsPrecision.batterySaver,
+          label: l10n.gpsPrecisionTitle(GpsPrecision.batterySaver),
+          subtitle: l10n.gpsPrecisionSubtitle(GpsPrecision.batterySaver),
+          icon: Icons.battery_saver_rounded,
+        ),
+      ],
+    );
+    if (chosen != null && mounted) {
+      await profile.setGpsPrecision(chosen);
+    }
+  }
+
+  Future<void> _pickLanguage(ProfileProvider profile) async {
+    final l10n = context.l10nRead;
+    final chosen = await showOptionPickerSheet<String>(
+      context: context,
+      title: l10n.tr('Select Language', 'Оберіть мову'),
+      selectedValue: profile.localeCode,
+      items: const [
+        OptionPickerItem<String>(
+          value: 'en',
+          label: 'English',
+          subtitle: 'English interface',
+          icon: Icons.translate_rounded,
+        ),
+        OptionPickerItem<String>(
+          value: 'uk',
+          label: 'Українська',
+          subtitle: 'Український інтерфейс',
+          icon: Icons.translate_rounded,
+        ),
+      ],
+    );
+    if (chosen != null && mounted) {
+      await profile.setLocaleCode(chosen);
     }
   }
 
@@ -76,6 +156,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return 'AM';
   }
 
+  GarageProvider? _maybeWatchGarage(BuildContext context) {
+    try {
+      return context.watch<GarageProvider>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return PopScope(
@@ -95,6 +183,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         body: SafeArea(
           child: Consumer<ProfileProvider>(
             builder: (context, profile, _) {
+              final l10n = context.l10n;
               final userName = profile.displayName;
               final userEmail = profile.email;
               final userPhotoUrl = profile.photoUrl;
@@ -128,28 +217,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ),
                     const SizedBox(width: 14),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: const [
-                        Text(
-                          'Settings',
-                          style: TextStyle(
-                            color: AppColors.textPrimary,
-                            fontSize: 26,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: -0.5,
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            l10n.navSettings,
+                            style: const TextStyle(
+                              color: AppColors.textPrimary,
+                              fontSize: 26,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: -0.5,
+                            ),
                           ),
-                        ),
-                        SizedBox(height: 2),
-                        Text(
-                          'Bike Diary preferences',
-                          style: TextStyle(
-                            color: AppColors.textSecondary,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w400,
+                          const SizedBox(height: 2),
+                          Text(
+                            l10n.tr(
+                              'Bike Diary preferences',
+                              'Налаштування Bike Diary',
+                            ),
+                            style: const TextStyle(
+                              color: AppColors.textSecondary,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w400,
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -243,9 +337,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               width: 0.8,
                             ),
                           ),
-                          child: const Text(
-                            'LEVEL 12',
-                            style: TextStyle(
+                          child: Text(
+                            l10n.tr('LEVEL 12', 'РІВЕНЬ 12'),
+                            style: const TextStyle(
                               color: AppColors.primary,
                               fontSize: 10,
                               fontWeight: FontWeight.bold,
@@ -260,17 +354,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 24),
 
                 // 3. Секція Account
-                _buildSectionHeader('Account'),
+                _buildSectionHeader(l10n.tr('Account', 'Акаунт')),
                 _buildCardContainer([
                   _buildActionTile(
                     icon: Icons.person_outline_rounded,
-                    title: 'Edit Profile',
+                    title: l10n.tr('Edit Profile', 'Редагувати профіль'),
                     onTap: _openEditProfile,
                   ),
                   _buildDivider(),
                   _buildActionTile(
                     icon: Icons.vpn_key_outlined,
-                    title: 'Change Password',
+                    title: l10n.tr('Change Password', 'Змінити пароль'),
                     onTap: () {
                       Navigator.push(
                         context,
@@ -284,60 +378,99 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 20),
 
                 // 4. Секція Tracking & Units
-                _buildSectionHeader('Tracking & Units'),
+                _buildSectionHeader(
+                  l10n.tr('Tracking & Units', 'Трекінг і одиниці'),
+                ),
                 _buildCardContainer([
                   _buildValueTile(
                     icon: Icons.straighten_rounded,
-                    title: 'Measurement units',
+                    title: l10n.tr('Measurement units', 'Одиниці виміру'),
                     value: profile.measurementUnitsLabel,
                     onTap: () => _pickMeasurementUnits(profile),
                   ),
                   _buildDivider(),
                   _buildValueTile(
                     icon: Icons.filter_center_focus_rounded,
-                    title: 'GPS precision',
-                    value: 'High accuracy',
-                    onTap: () {},
+                    title: l10n.tr('GPS precision', 'Точність GPS'),
+                    value: l10n.gpsPrecisionTitle(profile.gpsPrecision),
+                    onTap: () => _pickGpsPrecision(profile),
                   ),
                 ]),
                 const SizedBox(height: 20),
 
                 // 5. Секція Notifications
-                _buildSectionHeader('Notifications'),
+                _buildSectionHeader(l10n.tr('Notifications', 'Сповіщення')),
                 _buildCardContainer([
                   _buildSwitchTile(
                     icon: Icons.notifications_none_rounded,
-                    title: 'Maintenance reminders',
+                    title: l10n.tr(
+                      'Maintenance reminders',
+                      'Нагадування про ТО',
+                    ),
                     value: maintenanceReminders,
-                    onChanged: (val) => context
-                        .read<ProfileProvider>()
-                        .setMaintenanceAlerts(val),
+                    onChanged: (val) async {
+                      await context
+                          .read<ProfileProvider>()
+                          .setMaintenanceAlerts(val);
+                      if (val) {
+                        await FlutterLocalPushDispatcher().requestPermission();
+                      }
+                    },
                   ),
                   _buildDivider(),
                   _buildSwitchTile(
                     icon: Icons.mail_outline_rounded,
-                    title: 'Email notifications',
+                    title: l10n.tr(
+                      'Email notifications',
+                      'Сповіщення на пошту',
+                    ),
                     value: emailNotifications,
                     onChanged: (val) => context
                         .read<ProfileProvider>()
                         .setEmailNotifications(val),
                   ),
+                  _buildDivider(),
+                  _buildValueTile(
+                    icon: Icons.history_rounded,
+                    title: l10n.tr(
+                      'Wear alerts & log',
+                      'Журнал сповіщень про знос',
+                    ),
+                    value: () {
+                      final unread =
+                          _maybeWatchGarage(context)?.unreadNotificationsCount ??
+                              0;
+                      if (unread > 0) {
+                        return l10n.tr('$unread unread', '$unread нових');
+                      }
+                      return l10n.tr('View', 'Відкрити');
+                    }(),
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const NotificationsScreen(),
+                        ),
+                      );
+                    },
+                  ),
                 ]),
                 const SizedBox(height: 20),
 
                 // 6. Секція Language
-                _buildSectionHeader('Language'),
+                _buildSectionHeader(l10n.tr('Language', 'Мова')),
                 _buildCardContainer([
-                  _buildActionTile(
+                  _buildValueTile(
                     icon: Icons.translate_rounded,
-                    title: 'English',
-                    onTap: () {},
+                    title: l10n.tr('App language', 'Мова додатка'),
+                    value: l10n.languageDisplayName,
+                    onTap: () => _pickLanguage(profile),
                   ),
                 ]),
                 const SizedBox(height: 20),
 
                 // 7. Секція App info
-                _buildSectionHeader('App info'),
+                _buildSectionHeader(l10n.tr('App info', 'Про додаток')),
                 _buildCardContainer([
                   _buildValueTile(
                     icon: Icons.info_outline_rounded,
@@ -377,24 +510,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         borderRadius: BorderRadius.circular(28),
                       ),
                     ),
-                    child: const Row(
+                    child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(
+                        const Icon(
                           Icons.logout_rounded,
                           color: Color(0xFFFF5252),
                           size: 20,
                         ),
-                        SizedBox(width: 8),
+                        const SizedBox(width: 8),
                         Text(
-                          'Log Out',
-                          style: TextStyle(
+                          l10n.tr('Log Out', 'Вийти'),
+                          style: const TextStyle(
                             color: Color(0xFFFF5252),
                             fontSize: 16,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
                       ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Center(
+                  child: Text(
+                    '${AppConfig.current.appName} · v${AppConfig.current.versionLabel} · '
+                    '${AppConfig.current.environmentDisplayName(isUk: l10n.isUk)}',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: AppConfig.current.isDev
+                          ? const Color(0xFFFFB74D)
+                          : AppColors.textMuted,
+                      fontSize: 11.5,
+                      fontWeight: AppConfig.current.isDev
+                          ? FontWeight.w600
+                          : FontWeight.w400,
                     ),
                   ),
                 ),
@@ -502,35 +652,60 @@ class _SettingsScreenState extends State<SettingsScreen> {
     required String value,
     required VoidCallback onTap,
   }) {
-    return ListTile(
+    return InkWell(
       onTap: onTap,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-      leading: _buildLeadingIcon(icon),
-      title: Text(
-        title,
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 15,
-          fontWeight: FontWeight.w500,
+      borderRadius: BorderRadius.circular(14),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            return Row(
+              children: [
+                _buildLeadingIcon(icon),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 13.0,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: constraints.maxWidth * 0.44,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          value,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.right,
+                          style: const TextStyle(
+                            color: AppColors.textSecondary,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      const Icon(
+                        Icons.chevron_right_rounded,
+                        color: AppColors.textSecondary,
+                        size: 18,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
         ),
-      ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            value,
-            style: const TextStyle(
-              color: AppColors.textSecondary,
-              fontSize: 13,
-            ),
-          ),
-          const SizedBox(width: 4),
-          const Icon(
-            Icons.chevron_right_rounded,
-            color: AppColors.textSecondary,
-            size: 20,
-          ),
-        ],
       ),
     );
   }
