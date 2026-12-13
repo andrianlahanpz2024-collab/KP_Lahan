@@ -740,6 +740,25 @@ void main() {
       distanceKm: 1.0,
       visibility: MarkerVisibility.public,
     );
+    const unownedMarker = MapMarkerModel(
+      id: 'marker-1',
+      title: 'Water station',
+      type: MapMarkerType.water,
+      xFraction: 0.28,
+      yFraction: 0.31,
+      distanceKm: 0.8,
+      visibility: MarkerVisibility.public,
+    );
+    const ownedMarker = MapMarkerModel(
+      id: 'm-owned',
+      userId: 'uid-current',
+      title: 'My Trailhead',
+      type: MapMarkerType.trailhead,
+      xFraction: 0.4,
+      yFraction: 0.6,
+      distanceKm: 2.3,
+      visibility: MarkerVisibility.public,
+    );
 
     await tester.pumpWidget(
       MultiProvider(
@@ -764,6 +783,20 @@ void main() {
                       existingMarker: foreignMarker,
                     ),
                     child: const Text('Foreign Marker Sheet'),
+                  ),
+                  TextButton(
+                    onPressed: () => MarkerFormSheet.show(
+                      ctx,
+                      existingMarker: unownedMarker,
+                    ),
+                    child: const Text('Unowned Marker Sheet'),
+                  ),
+                  TextButton(
+                    onPressed: () => MarkerFormSheet.show(
+                      ctx,
+                      existingMarker: ownedMarker,
+                    ),
+                    child: const Text('Owned Marker Sheet'),
                   ),
                 ],
               ),
@@ -799,6 +832,37 @@ void main() {
     expect(find.text('Close'), findsOneWidget);
     expect(find.text('Save Changes'), findsNothing);
     expect(find.byIcon(Icons.delete_outline_rounded), findsNothing);
+    expect(find.byIcon(Icons.keyboard_arrow_down_rounded), findsNothing);
+    await tester.ensureVisible(find.text('Close'));
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    // Unowned/seeded marker (empty userId) also opens read-only when signed in
+    await tester.tap(find.text('Unowned Marker Sheet'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Marker Details'), findsOneWidget);
+    expect(
+      find.text('Public marker by another rider (read-only)'),
+      findsOneWidget,
+    );
+    expect(find.text('Close'), findsOneWidget);
+    expect(find.text('Save Changes'), findsNothing);
+    expect(find.text('Upload'), findsNothing);
+    expect(find.byIcon(Icons.delete_outline_rounded), findsNothing);
+    expect(find.byIcon(Icons.keyboard_arrow_down_rounded), findsNothing);
+    await tester.ensureVisible(find.text('Close'));
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    // Owned marker shows Edit & Delete controls
+    await tester.tap(find.text('Owned Marker Sheet'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Edit Marker'), findsOneWidget);
+    expect(find.text('Save Changes'), findsOneWidget);
+    expect(find.byIcon(Icons.delete_outline_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.keyboard_arrow_down_rounded), findsOneWidget);
   });
 
   test(

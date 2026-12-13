@@ -83,7 +83,7 @@ class _MarkerFormSheetState extends State<MarkerFormSheet> {
 
   bool _isForeignMarker(BuildContext context) {
     final existing = widget.existingMarker;
-    if (existing == null || existing.userId.isEmpty) return false;
+    if (existing == null) return false;
     final currentUid = context.read<BikeDiaryProvider>().currentUserId;
     if (currentUid == null || currentUid.isEmpty) return false;
     return existing.userId != currentUid;
@@ -440,10 +440,11 @@ class _MarkerFormSheetState extends State<MarkerFormSheet> {
                           ],
                         ),
                       ),
-                      const Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        color: AppColors.textSecondary,
-                      ),
+                      if (!isReadOnly)
+                        const Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          color: AppColors.textSecondary,
+                        ),
                     ],
                   ),
                 ),
@@ -791,6 +792,7 @@ class _MarkerFormSheetState extends State<MarkerFormSheet> {
             maxLines: maxLines,
             autofocus: autofocus,
             readOnly: readOnly,
+            showCursor: !readOnly,
             validator: validator,
             style: const TextStyle(
               color: Colors.white,
