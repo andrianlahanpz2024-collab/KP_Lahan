@@ -119,8 +119,8 @@ jobs:
         if: github.event_name != 'pull_request' && env.HAS_FIREBASE_CREDENTIALS == 'true'
         uses: wzieba/Firebase-Distribution-Github-Action@v1
         with:
-          appId: ${{ secrets.FIREBASE_APP_ID || '1:1066973787711:android:49e9863b534a9cb1716a8a' }}
-          serviceCredentialsFileContent: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          file: build/app/outputs/flutter-apk/app-${{ needs.verify.outputs.flavor }}-release.apk
-          groups: ${{ vars.FIREBASE_TESTER_GROUPS || 'testers' }}
-          releaseNotes: ${{ github.event.inputs.release_notes || format('Bike Diary ({0}) · build #{1} · commit {2}', needs.verify.outputs.flavor, github.run_number, github.sha) }}
+          appId: "${{ secrets.FIREBASE_APP_ID || '1:1066973787711:android:49e9863b534a9cb1716a8a' }}"
+          serviceCredentialsFileContent: "${{ secrets.FIREBASE_SERVICE_ACCOUNT }}"
+          file: "build/app/outputs/flutter-apk/app-${{ needs.verify.outputs.flavor }}-release.apk"
+          groups: "${{ vars.FIREBASE_TESTER_GROUPS || 'testers' }}"
+          releaseNotes: "${{ github.event.inputs.release_notes || format('Bike Diary ({0}) - build {1} - commit {2}', needs.verify.outputs.flavor, github.run_number, github.sha) }}"
