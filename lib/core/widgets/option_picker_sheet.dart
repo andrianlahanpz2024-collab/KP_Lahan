@@ -7,12 +7,14 @@ class OptionPickerItem<T> {
   final String label;
   final String? subtitle;
   final IconData? icon;
+  final Widget? leading;
 
   const OptionPickerItem({
     required this.value,
     required this.label,
     this.subtitle,
     this.icon,
+    this.leading,
   });
 }
 
@@ -57,14 +59,19 @@ Future<T?> showOptionPickerSheet<T>({
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 19,
-                        fontWeight: FontWeight.bold,
+                    Expanded(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 19,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
                     ),
+                    const SizedBox(width: 8),
                     GestureDetector(
                       onTap: () => Navigator.of(ctx).pop(),
                       behavior: HitTestBehavior.opaque,
@@ -146,7 +153,10 @@ class OptionPickerListCard<T> extends StatelessWidget {
               ),
               child: Row(
                 children: [
-                  if (item.icon != null) ...[
+                  if (item.leading != null) ...[
+                    item.leading!,
+                    const SizedBox(width: 12),
+                  ] else if (item.icon != null) ...[
                     Icon(
                       item.icon,
                       color: isSelected

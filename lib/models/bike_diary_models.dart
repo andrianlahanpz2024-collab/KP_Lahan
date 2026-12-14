@@ -598,6 +598,7 @@ class TripModel {
   final DateTime date;
   final DateTime? startedAt;
   final DateTime? endedAt;
+  final DateTime? createdAt;
   final String dateTimeLabel;
   final String bikeName;
   final double distanceKm;
@@ -619,6 +620,7 @@ class TripModel {
     required this.date,
     this.startedAt,
     this.endedAt,
+    this.createdAt,
     required this.dateTimeLabel,
     required this.bikeName,
     required this.distanceKm,
@@ -631,6 +633,50 @@ class TripModel {
     this.mediaUrls = const [],
     required this.accentColor,
   });
+
+  static const List<String> _enMonths = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+
+  /// Перевіряє, чи є підпис застарілим відносним плейсхолдером ("Just now").
+  static bool isPlaceholderDateLabel(String label) {
+    final normalized = label.trim().toLowerCase();
+    return normalized.isEmpty ||
+        normalized == 'just now' ||
+        normalized == 'щойно';
+  }
+
+  /// Форматує дату й час додавання поїздки у зрозумілий рядок для картки та деталей.
+  static String formatAddedDateTime(DateTime dateTime, {bool isUk = false}) {
+    final local = dateTime.toLocal();
+    if (isUk) {
+      final day = local.day.toString().padLeft(2, '0');
+      final month = local.month.toString().padLeft(2, '0');
+      final hh = local.hour.toString().padLeft(2, '0');
+      final mm = local.minute.toString().padLeft(2, '0');
+      return '$day.$month.${local.year} · $hh:$mm';
+    }
+    final month = _enMonths[local.month - 1];
+    final hour12 = local.hour % 12 == 0 ? 12 : local.hour % 12;
+    final minute = local.minute.toString().padLeft(2, '0');
+    final period = local.hour >= 12 ? 'PM' : 'AM';
+    return '$month ${local.day}, ${local.year} · $hour12:$minute $period';
+  }
+
+  /// Час додавання поїздки (з підтримкою старих записів без поля `createdAt`).
+  DateTime? get resolvedAddedAt =>
+      createdAt ?? (isPlaceholderDateLabel(dateTimeLabel) ? (endedAt ?? date) : null);
 
   String get formattedDuration {
     final hours = durationMinutes ~/ 60;
@@ -647,6 +693,7 @@ class TripModel {
     DateTime? date,
     DateTime? startedAt,
     DateTime? endedAt,
+    DateTime? createdAt,
     String? dateTimeLabel,
     String? bikeName,
     double? distanceKm,
@@ -668,6 +715,7 @@ class TripModel {
       date: date ?? this.date,
       startedAt: startedAt ?? this.startedAt,
       endedAt: endedAt ?? this.endedAt,
+      createdAt: createdAt ?? this.createdAt,
       dateTimeLabel: dateTimeLabel ?? this.dateTimeLabel,
       bikeName: bikeName ?? this.bikeName,
       distanceKm: distanceKm ?? this.distanceKm,
@@ -707,6 +755,7 @@ class TripModel {
       ..._baseMap(),
       'startedAt': start.toIso8601String(),
       'endedAt': end.toIso8601String(),
+      if (createdAt != null) 'createdAt': createdAt!.toIso8601String(),
       'routePoints': routePoints.map((p) => p.toJson()).toList(),
     };
   }
@@ -718,6 +767,7 @@ class TripModel {
       ..._baseMap(),
       'startedAt': Timestamp.fromDate(start),
       'endedAt': Timestamp.fromDate(end),
+      if (createdAt != null) 'createdAt': Timestamp.fromDate(createdAt!),
       'routePoints': routePoints.map((p) => p.toFirestore()).toList(),
     };
   }
@@ -742,6 +792,7 @@ class TripModel {
       date: startDate,
       startedAt: startDate,
       endedAt: FirestoreCollections.parseNullableDate(map['endedAt']),
+      createdAt: FirestoreCollections.parseNullableDate(map['createdAt']),
       dateTimeLabel: (map['dateTimeLabel'] as String?) ?? '',
       bikeName: (map['bikeName'] as String?) ?? '',
       distanceKm: (map['distanceKm'] as num?)?.toDouble() ?? 0.0,

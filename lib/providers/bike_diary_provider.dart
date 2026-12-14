@@ -38,6 +38,8 @@ class BikeDiaryProvider extends ChangeNotifier {
   String? _errorMessage;
   MutationStatus _mutationStatus = MutationStatus.idle;
   String? _mutationError;
+  TripModel? _mapPreviewTrip;
+  int _mapPreviewRequestId = 0;
 
   BikeDiaryProvider({
     BikeDiaryStore? store,
@@ -110,6 +112,20 @@ class BikeDiaryProvider extends ChangeNotifier {
   List<MapMarkerModel> get markers => _store.markers;
 
   BikeModel? get activeBike => _store.activeBike;
+  TripModel? get mapPreviewTrip => _mapPreviewTrip;
+  int get mapPreviewRequestId => _mapPreviewRequestId;
+
+  void showTripOnMap(TripModel trip) {
+    _mapPreviewTrip = trip;
+    _mapPreviewRequestId++;
+    notifyListeners();
+  }
+
+  void clearMapPreviewTrip() {
+    if (_mapPreviewTrip == null) return;
+    _mapPreviewTrip = null;
+    notifyListeners();
+  }
   double get totalBikesMileage => _store.totalBikesMileage;
   double get totalTripsDistance => _store.totalTripsDistance;
   String get formattedTotalTripsDuration => _store.formattedTotalTripsDuration;
@@ -420,6 +436,7 @@ class BikeDiaryProvider extends ChangeNotifier {
 
   void resetToInitialData() {
     _store.resetToInitialData();
+    _mapPreviewTrip = null;
     _isLoading = false;
     _isLoaded = true;
     _errorMessage = null;
@@ -613,7 +630,8 @@ class BikeDiaryProvider extends ChangeNotifier {
         date: effectiveStartedAt,
         startedAt: effectiveStartedAt,
         endedAt: effectiveEndedAt,
-        dateTimeLabel: 'Just now',
+        createdAt: now,
+        dateTimeLabel: TripModel.formatAddedDateTime(now),
         bikeName: bikeName,
         distanceKm: distanceKm,
         durationMinutes: durationMinutes,
@@ -679,6 +697,9 @@ class BikeDiaryProvider extends ChangeNotifier {
             : (uid ?? ''),
       );
       _store.updateTrip(prepared);
+      if (_mapPreviewTrip?.id == prepared.id) {
+        _mapPreviewTrip = prepared;
+      }
       await _storage.saveTrips(_store.trips);
 
       final hasLocalMedia = prepared.mediaUrls.any(
@@ -736,6 +757,9 @@ class BikeDiaryProvider extends ChangeNotifier {
       }
       await _storage.removePendingTripId(tripId);
       _store.deleteTrip(tripId);
+      if (_mapPreviewTrip?.id == tripId) {
+        _mapPreviewTrip = null;
+      }
       await _storage.saveTrips(_store.trips);
     });
   }

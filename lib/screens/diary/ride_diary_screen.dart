@@ -170,14 +170,19 @@ class _RideDiaryScreenState extends State<RideDiaryScreen> {
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Text(
-                                  l10n.tr('Recent trips', 'Останні поїздки'),
-                                  style: const TextStyle(
-                                    color: AppColors.textPrimary,
-                                    fontSize: 17.5,
-                                    fontWeight: FontWeight.bold,
+                                Expanded(
+                                  child: Text(
+                                    l10n.tr('Recent trips', 'Останні поїздки'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: AppColors.textPrimary,
+                                      fontSize: 17.5,
+                                      fontWeight: FontWeight.bold,
+                                    ),
                                   ),
                                 ),
+                                const SizedBox(width: 8),
                                 GestureDetector(
                                   onTap: _cycleSortMode,
                                   child: Container(
@@ -491,7 +496,9 @@ class _TripCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      trip.dateTimeLabel,
+                      l10n.tripDateTimeLabel(trip),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: AppColors.textMuted,
                         fontSize: 11.5,

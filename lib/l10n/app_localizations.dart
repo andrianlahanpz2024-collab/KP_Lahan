@@ -159,4 +159,15 @@ class AppLocalizations {
     }
     return '$count поїздок';
   }
+
+  String formatDateTime(DateTime dateTime) =>
+      TripModel.formatAddedDateTime(dateTime, isUk: isUk);
+
+  String tripDateTimeLabel(TripModel trip) {
+    final addedAt = trip.resolvedAddedAt;
+    if (addedAt != null) {
+      return formatDateTime(addedAt);
+    }
+    return trip.dateTimeLabel;
+  }
 }

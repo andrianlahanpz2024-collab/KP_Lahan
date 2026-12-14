@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:lab_3/config/app_config.dart';
+import 'package:lab_3/core/widgets/bike_image_display.dart';
 import 'package:lab_3/main.dart';
 import 'package:lab_3/models/bike_diary_models.dart';
 import 'package:lab_3/providers/auth_provider.dart';
@@ -1762,5 +1765,347 @@ void main() {
     expect(find.text('Зберегти записану поїздку'), findsOneWidget);
     expect(find.text('Записаний час: 00:00'), findsOneWidget);
     expect(find.text('СЕР. ШВИДКІСТЬ (КМ/ГОД)'), findsOneWidget);
+  });
+
+  testWidgets(
+      'TripDetailsScreen top-left On Map button opens route on HomeScreen and fits camera',
+      (WidgetTester tester) async {
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(480, 800);
+
+    final routeTrip = TripModel(
+      id: 'trip-route-show-1',
+      bikeId: 'bike-trek-marlin-7',
+      title: 'Rudno Trail Loop',
+      location: 'Rudno',
+      date: DateTime(2026, 12, 14, 17, 0),
+      dateTimeLabel: 'Just now',
+      bikeName: 'Trek Marlin 7',
+      distanceKm: 39.88,
+      durationMinutes: 58,
+      avgSpeedKmh: 41.5,
+      maxSpeedKmh: 98.2,
+      elevationGainM: 293,
+      notes: 'Evening ride route',
+      accentColor: const Color(0xFF5CF362),
+      routePoints: [
+        RoutePoint(
+          lat: 49.8500,
+          lng: 23.7200,
+          timestamp: DateTime(2026, 12, 14, 17, 0),
+        ),
+        RoutePoint(
+          lat: 49.8300,
+          lng: 23.8600,
+          timestamp: DateTime(2026, 12, 14, 17, 30),
+        ),
+        RoutePoint(
+          lat: 49.8100,
+          lng: 24.0000,
+          timestamp: DateTime(2026, 12, 14, 17, 58),
+        ),
+      ],
+    );
+    BikeDiaryStore.instance.insertTrip(routeTrip);
+
+    final profileProvider = ProfileProvider();
+    final diaryProvider = BikeDiaryProvider();
+    await tester.pumpWidget(
+      wrapWithProviders(
+        const HomeScreen(),
+        profileProvider: profileProvider,
+        bikeDiaryProvider: diaryProvider,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Navigate from Map -> Diary -> TripDetailsScreen
+    await tester.tap(find.text('Diary'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rudno Trail Loop'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Trip Details'), findsOneWidget);
+    expect(find.text('On Map'), findsOneWidget);
+    expect(find.text('Edit'), findsNWidgets(2));
+
+    // Top-left On Map button sits cleanly to the left of the hero Edit pill
+    final onMapTopLeft = tester.getTopLeft(find.text('On Map'));
+    final heroEditTopLeft = tester.getTopLeft(find.text('Edit').first);
+    expect(onMapTopLeft.dx, lessThan(heroEditTopLeft.dx));
+    expect((onMapTopLeft.dy - heroEditTopLeft.dy).abs(), lessThan(8));
+
+    // Tap top-left button -> returns to HomeScreen and renders route polyline & endpoints
+    await tester.tap(find.text('On Map'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(HomeScreen), findsOneWidget);
+    expect(find.byType(PolylineLayer), findsOneWidget);
+    final polylineLayer =
+        tester.widget<PolylineLayer>(find.byType(PolylineLayer));
+    expect(polylineLayer.polylines.first.points.length, 3);
+    expect(find.byKey(const ValueKey('preview-route-start')), findsOneWidget);
+    expect(find.byKey(const ValueKey('preview-route-end')), findsOneWidget);
+    expect(find.textContaining('Rudno Trail Loop'), findsOneWidget);
+
+    final camera = MapCamera.of(tester.element(find.byType(TileLayer)));
+    expect(camera.center.latitude, closeTo(49.83, 0.05));
+    expect(camera.center.longitude, closeTo(23.86, 0.1));
+
+    // Closing preview chip clears the route overlay cleanly
+    await tester.tap(find.byKey(const ValueKey('clear-route-preview-button')));
+    await tester.pumpAndSettle();
+    expect(find.byType(PolylineLayer), findsNothing);
+    expect(find.byKey(const ValueKey('preview-route-start')), findsNothing);
+
+    // Narrow 320dp Ukrainian check on TripDetailsScreen & HomeScreen preview chip
+    tester.view.physicalSize = const Size(320, 740);
+    await profileProvider.setLocaleCode('uk');
+    final emptyTrip = routeTrip.copyWith(
+      id: 'trip-no-gps',
+      title: 'Manual Entry',
+      routePoints: const [],
+    );
+    await tester.pumpWidget(
+      wrapWithProviders(
+        const TripDetailsScreen(tripId: 'trip-route-show-1'),
+        profileProvider: profileProvider,
+        bikeDiaryProvider: diaryProvider,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('На карті'), findsOneWidget);
+
+    // Tapping empty-route TripDetailsScreen shows localized feedback
+    BikeDiaryStore.instance.insertTrip(emptyTrip);
+    await tester.pumpWidget(
+      wrapWithProviders(
+        const TripDetailsScreen(tripId: 'trip-no-gps'),
+        profileProvider: profileProvider,
+        bikeDiaryProvider: diaryProvider,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('На карті'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Ця поїздка не має збереженого GPS-маршруту.'),
+      findsOneWidget,
+    );
+
+    // Narrow 360dp Ukrainian check for HomeScreen route preview chip & overlay
+    tester.view.physicalSize = const Size(360, 800);
+    diaryProvider.showTripOnMap(routeTrip);
+    await tester.pumpWidget(
+      wrapWithProviders(
+        const HomeScreen(),
+        profileProvider: profileProvider,
+        bikeDiaryProvider: diaryProvider,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(PolylineLayer), findsOneWidget);
+    expect(find.textContaining('Rudno Trail Loop'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Added trips show exact date and time instead of Just now on RideDiaryScreen and TripDetailsScreen',
+      (WidgetTester tester) async {
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(480, 800);
+
+    final diaryProvider = BikeDiaryProvider();
+    final profileProvider = ProfileProvider();
+
+    final createdTrip = await diaryProvider.addTrip(
+      title: 'Evening Stamp Ride',
+      location: 'Stryiskyi Park',
+      bikeName: 'Trek Marlin 7',
+      distanceKm: 14.5,
+      durationMinutes: 42,
+      avgSpeedKmh: 20.7,
+      maxSpeedKmh: 33.1,
+      elevationGainM: 120,
+      notes: 'Timestamp check',
+    );
+    expect(createdTrip, isNotNull);
+    expect(createdTrip!.createdAt, isNotNull);
+    expect(createdTrip.dateTimeLabel.toLowerCase(), isNot(contains('just now')));
+
+    final expectedNewEn =
+        TripModel.formatAddedDateTime(createdTrip.createdAt!, isUk: false);
+    final expectedNewUk =
+        TripModel.formatAddedDateTime(createdTrip.createdAt!, isUk: true);
+
+    // Also verify legacy saved trips with dateTimeLabel == "Just now" show endedAt timestamp
+    final legacyAddedAt = DateTime(2026, 12, 13, 15, 42);
+    BikeDiaryStore.instance.insertTrip(
+      TripModel(
+        id: 'trip-legacy-just-now',
+        title: 'Legacy Cached Ride',
+        location: 'Tarasa Shevchenka St',
+        date: legacyAddedAt.subtract(const Duration(minutes: 58)),
+        startedAt: legacyAddedAt.subtract(const Duration(minutes: 58)),
+        endedAt: legacyAddedAt,
+        dateTimeLabel: 'Just now',
+        bikeName: 'bike 1',
+        distanceKm: 39.88,
+        durationMinutes: 58,
+        avgSpeedKmh: 41.5,
+        maxSpeedKmh: 98.2,
+        elevationGainM: 293,
+        notes: 'Legacy trip',
+        accentColor: const Color(0xFF5CF362),
+      ),
+    );
+
+    await tester.pumpWidget(
+      wrapWithProviders(
+        const RideDiaryScreen(),
+        profileProvider: profileProvider,
+        bikeDiaryProvider: diaryProvider,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Just now'), findsNothing);
+    expect(find.text(expectedNewEn), findsOneWidget);
+    expect(find.text('Dec 13, 2026 · 3:42 PM'), findsOneWidget);
+
+    // Open TripDetailsScreen for legacy trip -> shows added date & time, not Just now
+    await tester.tap(find.text('Legacy Cached Ride'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Just now'), findsNothing);
+    expect(find.text('Dec 13, 2026 · 3:42 PM · bike 1'), findsOneWidget);
+
+    // Switch to Ukrainian -> formats localized dd.MM.yyyy · HH:mm without overflow at 360dp
+    tester.view.physicalSize = const Size(360, 800);
+    await profileProvider.setLocaleCode('uk');
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('13.12.2026 · 15:42 · bike 1'), findsOneWidget);
+
+    // Return to RideDiaryScreen and verify Ukrainian format on list cards
+    tester.view.physicalSize = const Size(480, 800);
+    await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+    await tester.pumpAndSettle();
+    expect(find.byType(RideDiaryScreen), findsOneWidget);
+    expect(find.text(expectedNewUk), findsOneWidget);
+    expect(find.text('13.12.2026 · 15:42'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Bike selectors show corresponding bike photo in ACTIVE BIKE card, Select Active Bike sheet, and TripFormSheet',
+      (WidgetTester tester) async {
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(360, 800);
+
+    final tempDir = Directory.systemTemp.createTempSync('bike_selector_photos_');
+    addTearDown(() {
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+    final pngBytes = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    );
+    final bike1Photo = File('${tempDir.path}/trek.png')..writeAsBytesSync(pngBytes);
+    final bike2Photo = File('${tempDir.path}/topstone.png')..writeAsBytesSync(pngBytes);
+
+    final store = BikeDiaryStore.instance;
+    final firstBike = store.bikes[0];
+    final secondBike = store.bikes[1];
+    store.insertBike(firstBike.copyWith(imageUrl: bike1Photo.path));
+    store.insertBike(secondBike.copyWith(imageUrl: bike2Photo.path));
+    final garageProvider = GarageProvider();
+
+    await tester.pumpWidget(
+      wrapWithProviders(
+        const HomeScreen(),
+        garageProvider: garageProvider,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // 1. ACTIVE BIKE card renders bike 1's photo
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is BikeImageDisplay && w.imageUrl == bike1Photo.path,
+      ),
+      findsOneWidget,
+    );
+
+    // 2. Open Select Active Bike sheet -> shows both bikes' photos and Without bike icon
+    await tester.tap(find.text('ACTIVE BIKE'));
+    await tester.pumpAndSettle();
+    expect(find.text('Select Active Bike'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is BikeImageDisplay && w.imageUrl == bike1Photo.path,
+      ),
+      findsNWidgets(2), // card behind sheet + option in sheet
+    );
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is BikeImageDisplay && w.imageUrl == bike2Photo.path,
+      ),
+      findsOneWidget,
+    );
+    expect(find.byIcon(Icons.do_not_disturb_on_outlined), findsOneWidget);
+
+    // 3. Selecting bike 2 updates ACTIVE BIKE card photo to bike 2's photo
+    await tester.tap(find.text('Cannondale Topstone'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is BikeImageDisplay && w.imageUrl == bike2Photo.path,
+      ),
+      findsOneWidget,
+    );
+
+    // 4. TripFormSheet BICYCLE selector & Select Bicycle sheet also render bike photos
+    await tester.pumpWidget(
+      wrapWithProviders(
+        const Scaffold(body: TripFormSheet()),
+        garageProvider: garageProvider,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is BikeImageDisplay && w.imageUrl == bike2Photo.path,
+      ),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.text('BICYCLE'));
+    await tester.pumpAndSettle();
+    expect(find.text('Select Bicycle'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is BikeImageDisplay && w.imageUrl == bike1Photo.path,
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is BikeImageDisplay && w.imageUrl == bike2Photo.path,
+      ),
+      findsNWidgets(2),
+    );
   });
 }

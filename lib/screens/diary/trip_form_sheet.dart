@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/widgets/bike_image_display.dart';
 import '../../core/widgets/media_picker_sheet.dart';
 import '../../core/widgets/option_picker_sheet.dart';
 import '../../core/widgets/primary_button.dart';
@@ -397,13 +398,29 @@ class _TripFormSheetState extends State<TripFormSheet> {
     final speedUnit = (profile?.speedUnit ?? 'km/h').toUpperCase();
     final elevationUnit = (profile?.elevationUnit ?? 'm').toUpperCase();
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final bikes = context.watch<GarageProvider>().bikes;
     final bikeNames = <String>[
-      ...context.watch<GarageProvider>().bikes.map((b) => b.fullName),
+      ...bikes.map((b) => b.fullName),
       BikeDiaryStore.noBikeName,
     ];
     if (!bikeNames.contains(_selectedBikeName)) {
       bikeNames.insert(0, _selectedBikeName);
     }
+
+    BikeModel? findBikeForName(String name) {
+      if (BikeDiaryStore.isNoBikeName(name)) return null;
+      final existingBikeId = widget.existingTrip?.bikeId;
+      if (existingBikeId != null && existingBikeId.isNotEmpty) {
+        final byId = bikes
+            .where((b) => b.id == existingBikeId && b.fullName == name)
+            .firstOrNull;
+        if (byId != null) return byId;
+      }
+      return bikes.where((b) => b.fullName == name).firstOrNull;
+    }
+
+    final selectedBikeIsNoBike = BikeDiaryStore.isNoBikeName(_selectedBikeName);
+    final selectedBikeModel = findBikeForName(_selectedBikeName);
 
     return SafeArea(
       top: false,
@@ -554,17 +571,21 @@ class _TripFormSheetState extends State<TripFormSheet> {
                     context: context,
                     title: l10n.tr('Select Bicycle', 'Оберіть велосипед'),
                     selectedValue: _selectedBikeName,
-                    items: bikeNames
-                        .map(
-                          (name) => OptionPickerItem<String>(
-                            value: name,
-                            label: l10n.bikeDisplayLabel(name),
-                            icon: BikeDiaryStore.isNoBikeName(name)
-                                ? Icons.do_not_disturb_on_outlined
-                                : Icons.directions_bike_rounded,
-                          ),
-                        )
-                        .toList(),
+                    items: bikeNames.map((name) {
+                      final isNoBikeOption = BikeDiaryStore.isNoBikeName(name);
+                      return OptionPickerItem<String>(
+                        value: name,
+                        label: l10n.bikeDisplayLabel(name),
+                        leading: BikePhotoThumbnail(
+                          bike: findBikeForName(name),
+                          isNoBike: isNoBikeOption,
+                          size: 40,
+                          borderRadius: 10,
+                          isSelected: name == _selectedBikeName,
+                          fallbackIconSize: 20,
+                        ),
+                      );
+                    }).toList(),
                   );
                   if (chosen != null && mounted) {
                     setState(() => _selectedBikeName = chosen);
@@ -582,12 +603,25 @@ class _TripFormSheetState extends State<TripFormSheet> {
                   ),
                   child: Row(
                     children: [
+                      BikePhotoThumbnail(
+                        bike: selectedBikeModel,
+                        isNoBike: selectedBikeIsNoBike,
+                        size: 38,
+                        borderRadius: 10,
+                        fallbackIconSize: 20,
+                        fallbackIconColor: selectedBikeIsNoBike
+                            ? AppColors.textSecondary
+                            : const Color(0xFF5AC8FA),
+                      ),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
                               l10n.tr('BICYCLE', 'ВЕЛОСИПЕД'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 color: AppColors.textSecondary,
                                 fontSize: 10.5,

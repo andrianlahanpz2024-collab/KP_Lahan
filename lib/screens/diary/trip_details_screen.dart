@@ -13,6 +13,7 @@ import '../../providers/bike_diary_provider.dart';
 import '../../providers/garage_provider.dart';
 import '../../providers/media_storage_provider.dart';
 import '../../providers/profile_provider.dart';
+import '../home/home_screen.dart';
 import 'ride_diary_screen.dart';
 import 'trip_form_sheet.dart';
 
@@ -254,20 +255,98 @@ class TripDetailsScreen extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 14),
-        Text(
-          context.l10n.tr('Trip Details', 'Деталі поїздки'),
-          style: const TextStyle(
-            color: AppColors.textPrimary,
-            fontSize: 22,
-            fontWeight: FontWeight.bold,
-            letterSpacing: -0.3,
+        Expanded(
+          child: Text(
+            context.l10n.tr('Trip Details', 'Деталі поїздки'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: AppColors.textPrimary,
+              fontSize: 22,
+              fontWeight: FontWeight.bold,
+              letterSpacing: -0.3,
+            ),
           ),
         ),
       ],
     );
   }
 
+  void _openRouteOnMap(BuildContext context, TripModel data) {
+    if (data.routePoints.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFF1F2721),
+          content: Text(
+            context.l10nRead.tr(
+              'This trip has no saved GPS route points.',
+              'Ця поїздка не має збереженого GPS-маршруту.',
+            ),
+            style: const TextStyle(color: Colors.white),
+          ),
+        ),
+      );
+      return;
+    }
+
+    context.read<BikeDiaryProvider>().showTripOnMap(data);
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isFirst) {
+      Navigator.of(context).popUntil((r) => r.isFirst);
+    } else {
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(builder: (_) => const HomeScreen()),
+      );
+    }
+  }
+
+  Widget _buildHeroPillButton({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: const Color(0xD9101612),
+      borderRadius: BorderRadius.circular(20),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 11,
+            vertical: 7,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                color: AppColors.primary,
+                size: 15,
+              ),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildHeroMap(BuildContext context, TripModel data) {
+    final l10n = context.l10n;
     return Container(
       height: 218,
       width: double.infinity,
@@ -293,60 +372,54 @@ class TripDetailsScreen extends StatelessWidget {
           ),
           Positioned(
             top: 12,
+            left: 12,
             right: 12,
             child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Material(
-                  color: const Color(0xD9101612),
-                  borderRadius: BorderRadius.circular(20),
-                  child: InkWell(
-                    onTap: () => TripFormSheet.show(context, existingTrip: data),
-                    borderRadius: BorderRadius.circular(20),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 13,
-                        vertical: 7,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.edit_outlined,
-                            color: AppColors.primary,
-                            size: 15,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            context.l10n.edit,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
+                Flexible(
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: _buildHeroPillButton(
+                      icon: Icons.map_outlined,
+                      label: l10n.tr('On Map', 'На карті'),
+                      onTap: () => _openRouteOnMap(context, data),
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                Material(
-                  color: const Color(0xCC3B1816),
-                  shape: const CircleBorder(
-                    side: BorderSide(color: Color(0x886A2824), width: 1.0),
-                  ),
-                  child: InkWell(
-                    onTap: () => _confirmDeleteTrip(context, data),
-                    customBorder: const CircleBorder(),
-                    child: const SizedBox(
-                      width: 36,
-                      height: 36,
-                      child: Icon(
-                        Icons.delete_outline_rounded,
-                        color: Color(0xFFFF5A5A),
-                        size: 18,
+                Flexible(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: _buildHeroPillButton(
+                          icon: Icons.edit_outlined,
+                          label: l10n.edit,
+                          onTap: () =>
+                              TripFormSheet.show(context, existingTrip: data),
+                        ),
                       ),
-                    ),
+                      const SizedBox(width: 8),
+                      Material(
+                        color: const Color(0xCC3B1816),
+                        shape: const CircleBorder(
+                          side: BorderSide(color: Color(0x886A2824), width: 1.0),
+                        ),
+                        child: InkWell(
+                          onTap: () => _confirmDeleteTrip(context, data),
+                          customBorder: const CircleBorder(),
+                          child: const SizedBox(
+                            width: 36,
+                            height: 36,
+                            child: Icon(
+                              Icons.delete_outline_rounded,
+                              color: Color(0xFFFF5A5A),
+                              size: 18,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -354,54 +427,71 @@ class TripDetailsScreen extends StatelessWidget {
           ),
           Positioned(
             left: 12,
-            bottom: 12,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: const Color(0xD9101612),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    data.title,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 15,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '${data.dateTimeLabel} · ${context.l10n.bikeDisplayLabel(data.bikeName)}',
-                    style: const TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 11.5,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          Positioned(
             right: 12,
             bottom: 12,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: const Color(0xD9101612),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Text(
-                'BIKE DIARY MAPS',
-                style: TextStyle(
-                  color: AppColors.textSecondary,
-                  fontSize: 9.5,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.6,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Flexible(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xD9101612),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          data.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${l10n.tripDateTimeLabel(data)} · ${l10n.bikeDisplayLabel(data.bikeName)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: AppColors.textSecondary,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xD9101612),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Text(
+                    'BIKE DIARY MAPS',
+                    style: TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.6,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -492,14 +582,19 @@ class TripDetailsScreen extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                context.l10n.tr('Notes & Comments', 'Нотатки та коментарі'),
-                style: const TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
+              Expanded(
+                child: Text(
+                  context.l10n.tr('Notes & Comments', 'Нотатки та коментарі'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
+              const SizedBox(width: 8),
               GestureDetector(
                 onTap: () => _editNotesDialog(context, data),
                 child: Text(
@@ -592,14 +687,19 @@ class TripDetailsScreen extends StatelessWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              context.l10n.tr('Media & Photos', 'Медіа та фото'),
-              style: const TextStyle(
-                color: AppColors.textPrimary,
-                fontSize: 16.5,
-                fontWeight: FontWeight.bold,
+            Expanded(
+              child: Text(
+                context.l10n.tr('Media & Photos', 'Медіа та фото'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 16.5,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
             ),
+            const SizedBox(width: 8),
             GestureDetector(
               onTap: isUploading ? null : () => _addTripMedia(context, data),
               child: Text(

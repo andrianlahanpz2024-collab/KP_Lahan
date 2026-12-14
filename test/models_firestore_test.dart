@@ -132,6 +132,7 @@ void main() {
     test('TripModel round-trips with routePoints and mediaUrls', () {
       final start = DateTime(2026, 9, 29, 7, 12);
       final end = DateTime(2026, 9, 29, 8, 40);
+      final added = DateTime(2026, 9, 29, 8, 42);
       final trip = TripModel(
         id: 'trip-1',
         userId: 'uid-123',
@@ -141,6 +142,7 @@ void main() {
         date: start,
         startedAt: start,
         endedAt: end,
+        createdAt: added,
         dateTimeLabel: 'Sep 29 · 7:12 AM',
         bikeName: 'Trek Marlin 7',
         distanceKm: 32.6,
@@ -160,12 +162,14 @@ void main() {
       final map = trip.toFirestore();
       expect(map['startedAt'], isA<Timestamp>());
       expect(map['endedAt'], isA<Timestamp>());
+      expect(map['createdAt'], isA<Timestamp>());
 
       final restored = TripModel.fromMap(map, id: 'trip-1');
       expect(restored.userId, 'uid-123');
       expect(restored.bikeId, 'bike-1');
       expect(restored.startedAt, start);
       expect(restored.endedAt, end);
+      expect(restored.createdAt, added);
       expect(restored.routePoints.length, 2);
       expect(restored.routePoints.first.lat, 49.8397);
       expect(restored.mediaUrls, ['https://example.com/photo1.jpg']);

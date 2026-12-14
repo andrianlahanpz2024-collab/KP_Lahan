@@ -8,6 +8,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/app_bottom_nav.dart';
+import '../../core/widgets/bike_image_display.dart';
 import '../../core/widgets/option_picker_sheet.dart';
 import '../../core/widgets/primary_button.dart';
 import '../../core/widgets/trip_route_map_preview.dart';
@@ -87,6 +88,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<String>? _pendingLocationResolution;
   String? _resolvedRideLocationName;
   bool _locationResolutionStarted = false;
+  String? _appliedPreviewTripSignature;
 
   bool _isPlacingMarker = false;
   bool _isDarkMap = true;
@@ -768,6 +770,44 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  void _syncPreviewTripCamera(BikeDiaryProvider diaryProvider) {
+    final previewTrip = diaryProvider.mapPreviewTrip;
+    final nextSig = previewTrip == null
+        ? null
+        : '${previewTrip.id}:${diaryProvider.mapPreviewRequestId}';
+    if (nextSig == _appliedPreviewTripSignature) return;
+    _appliedPreviewTripSignature = nextSig;
+    if (previewTrip == null || previewTrip.routePoints.isEmpty) return;
+    _followUserLocation = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _isMapReady) {
+        _fitCameraToRoute(previewTrip.routePoints);
+      }
+    });
+  }
+
+  void _fitCameraToRoute(List<RoutePoint> routePoints) {
+    if (!_isMapReady || routePoints.isEmpty) return;
+    if (_followUserLocation) {
+      setState(() {
+        _followUserLocation = false;
+      });
+    }
+    final points = AppMapDefaults.toLatLngPoints(routePoints);
+    final bounds = LatLngBounds.fromPoints(points);
+    if (AppMapDefaults.hasBoundsSpan(bounds)) {
+      _mapController.fitCamera(
+        CameraFit.bounds(
+          bounds: bounds,
+          padding: const EdgeInsets.fromLTRB(48, 120, 48, 220),
+          maxZoom: 16.5,
+        ),
+      );
+    } else {
+      _mapController.move(points.first, 15.5);
+    }
+  }
+
   Future<void> _recenterMap() async {
     setState(() {
       _followUserLocation = true;
@@ -878,7 +918,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       body: SizedBox.expand(
         child: Consumer<BikeDiaryProvider>(
           builder: (context, provider, _) {
+            _syncPreviewTripCamera(provider);
             final markers = _filteredMarkers(provider.markers);
+            final previewTrip = provider.mapPreviewTrip;
+            final previewPoints = previewTrip == null
+                ? const <LatLng>[]
+                : AppMapDefaults.toLatLngPoints(previewTrip.routePoints);
+            final previewHasSpan = previewPoints.length >= 2 &&
+                AppMapDefaults.hasBoundsSpan(
+                  LatLngBounds.fromPoints(previewPoints),
+                );
+            final previewColor =
+                _isTracking ? const Color(0xFF5AC8FA) : AppColors.primary;
 
             return Stack(
               fit: StackFit.expand,
@@ -901,7 +952,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
                     onMapReady: () {
                       _isMapReady = true;
-                      if (_hasRealLocation && _followUserLocation) {
+                      final diaryProvider = context.read<BikeDiaryProvider>();
+                      final activePreview = diaryProvider.mapPreviewTrip;
+                      if (activePreview != null &&
+                          activePreview.routePoints.isNotEmpty) {
+                        _followUserLocation = false;
+                        _appliedPreviewTripSignature =
+                            '${activePreview.id}:${diaryProvider.mapPreviewRequestId}';
+                        _fitCameraToRoute(activePreview.routePoints);
+                      } else if (_hasRealLocation && _followUserLocation) {
                         _mapController.move(_userLocation, _defaultZoom);
                       }
                     },
@@ -919,14 +978,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         tileProvider: _tileProvider,
                       ),
                     ),
-                    if (_rideTracker.polylinePoints.length >= 2)
+                    if (_rideTracker.polylinePoints.length >= 2 ||
+                        previewHasSpan)
                       PolylineLayer(
                         polylines: [
-                          Polyline(
-                            points: _rideTracker.polylinePoints,
-                            strokeWidth: 4.5,
-                            color: AppColors.primary,
-                          ),
+                          if (previewHasSpan) ...[
+                            Polyline(
+                              points: previewPoints,
+                              strokeWidth: 7.0,
+                              color: const Color(0xAA0A120C),
+                            ),
+                            Polyline(
+                              points: previewPoints,
+                              strokeWidth: 4.5,
+                              color: previewColor,
+                            ),
+                          ],
+                          if (_rideTracker.polylinePoints.length >= 2)
+                            Polyline(
+                              points: _rideTracker.polylinePoints,
+                              strokeWidth: 4.5,
+                              color: AppColors.primary,
+                            ),
                         ],
                       ),
                     if (_hasRealLocation && _locationAccuracyMeters > 0)
@@ -986,6 +1059,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             ),
                           ),
                         ),
+                        // Маркери початку й завершення вибраного маршруту
+                        if (previewPoints.isNotEmpty) ...[
+                          if (previewHasSpan) ...[
+                            TripRouteMapPreview.buildEndpointMarker(
+                              key: const ValueKey('preview-route-start'),
+                              point: previewPoints.first,
+                              fillColor: AppColors.primary,
+                              size: 12,
+                            ),
+                            TripRouteMapPreview.buildEndpointMarker(
+                              key: const ValueKey('preview-route-end'),
+                              point: previewPoints.last,
+                              fillColor: previewColor,
+                              size: 14,
+                            ),
+                          ] else
+                            TripRouteMapPreview.buildEndpointMarker(
+                              key: const ValueKey('preview-route-start'),
+                              point: previewPoints.first,
+                              fillColor: previewColor,
+                              size: 14,
+                            ),
+                        ],
                         // Користувацькі та стандартні маркери на мапі
                         if (showPins)
                           ...markers.map((marker) {
@@ -1043,20 +1139,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        // ВЕРХНІЙ ЛІВИЙ КУТ: Ready to ride + підказка розміщення
+                        // ВЕРХНІЙ ЛІВИЙ КУТ: Ready to ride + активний маршрут + підказка розміщення
                         Positioned(
                           top: 0,
                           left: 0,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              _buildReadyToRideChip(),
-                              if (_isPlacingMarker) ...[
-                                const SizedBox(height: 8),
-                                _buildPlacementBanner(),
+                          right: 64,
+                          child: Align(
+                            alignment: Alignment.topLeft,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _buildReadyToRideChip(),
+                                if (previewTrip != null) ...[
+                                  const SizedBox(height: 8),
+                                  _buildRoutePreviewChip(previewTrip, provider),
+                                ],
+                                if (_isPlacingMarker) ...[
+                                  const SizedBox(height: 8),
+                                  _buildPlacementBanner(),
+                                ],
                               ],
-                            ],
+                            ),
                           ),
                         ),
 
@@ -1244,14 +1348,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
             ),
           const SizedBox(width: 8),
-          Text(
-            _isTracking
-                ? context.l10n.tr('Recording ride', 'Запис поїздки')
-                : context.l10n.tr('Ready to ride', 'Готовий до поїздки'),
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
+          Flexible(
+            child: Text(
+              _isTracking
+                  ? context.l10n.tr('Recording ride', 'Запис поїздки')
+                  : context.l10n.tr('Ready to ride', 'Готовий до поїздки'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ],
@@ -1300,6 +1408,72 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildRoutePreviewChip(
+    TripModel trip,
+    BikeDiaryProvider provider,
+  ) {
+    final profile = context.maybeWatchProfile();
+    final distanceLabel =
+        profile?.formatDistanceValue(trip.distanceKm) ??
+        trip.distanceKm.toStringAsFixed(1);
+    final distanceUnit = profile?.distanceUnit ?? 'km';
+    return Material(
+      color: const Color(0xFF142D1B),
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        onTap: () => _fitCameraToRoute(trip.routePoints),
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: AppColors.primary.withValues(alpha: 0.75),
+              width: 1.0,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.route_rounded,
+                color: AppColors.primary,
+                size: 16,
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  '${trip.title} · $distanceLabel $distanceUnit',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              GestureDetector(
+                key: const ValueKey('clear-route-preview-button'),
+                onTap: provider.clearMapPreviewTrip,
+                behavior: HitTestBehavior.opaque,
+                child: const Padding(
+                  padding: EdgeInsets.all(2),
+                  child: Icon(
+                    Icons.close_rounded,
+                    color: AppColors.textSecondary,
+                    size: 16,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1528,6 +1702,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final profile = context.maybeReadProfile();
     final distanceUnit = profile?.distanceUnit ?? 'km';
 
+    final activeBikeId =
+        garage.activeBike?.id ?? BikeDiaryStore.noActiveBikeId;
     final items = <OptionPickerItem<String>>[
       ...garage.bikes.map((b) {
         final mileage =
@@ -1536,7 +1712,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           value: b.id,
           label: b.fullName,
           subtitle: '${b.typeLabel} · $mileage $distanceUnit',
-          icon: Icons.directions_bike_rounded,
+          leading: BikePhotoThumbnail(
+            bike: b,
+            size: 40,
+            borderRadius: 10,
+            isSelected: b.id == activeBikeId,
+            fallbackIconSize: 20,
+          ),
         );
       }),
       OptionPickerItem<String>(
@@ -1546,7 +1728,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           'Track rides without linking a bicycle',
           'Записувати поїздки без прив’язки до велосипеда',
         ),
-        icon: Icons.do_not_disturb_on_outlined,
+        leading: BikePhotoThumbnail(
+          bike: null,
+          isNoBike: true,
+          size: 40,
+          borderRadius: 10,
+          isSelected: activeBikeId == BikeDiaryStore.noActiveBikeId,
+          fallbackIconSize: 20,
+        ),
       ),
     ];
 
@@ -1556,7 +1745,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         'Select Active Bike',
         'Оберіть активний велосипед',
       ),
-      selectedValue: garage.activeBike?.id ?? BikeDiaryStore.noActiveBikeId,
+      selectedValue: activeBikeId,
       items: items,
     );
 
@@ -1594,28 +1783,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               children: [
                 // Мініатюра велосипеда
-                Container(
-                  width: 42,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF0F1712),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: const Color(0xFF243628),
-                      width: 1.0,
-                    ),
-                  ),
-                  child: Center(
-                    child: Icon(
-                      activeBike != null
-                          ? Icons.directions_bike_rounded
-                          : Icons.do_not_disturb_on_outlined,
-                      color: activeBike != null
-                          ? const Color(0xFF5AC8FA)
-                          : AppColors.textSecondary,
-                      size: 22,
-                    ),
-                  ),
+                BikePhotoThumbnail(
+                  bike: activeBike,
+                  isNoBike: activeBike == null,
+                  fallbackIconColor: activeBike != null
+                      ? const Color(0xFF5AC8FA)
+                      : AppColors.textSecondary,
                 ),
                 const SizedBox(width: 12),
                 Flexible(

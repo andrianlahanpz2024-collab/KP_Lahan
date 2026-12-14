@@ -30,6 +30,13 @@ class AppMapDefaults {
     }
     return NetworkTileProvider(silenceExceptions: true);
   }
+
+  static List<LatLng> toLatLngPoints(List<RoutePoint> routePoints) =>
+      routePoints.map((p) => LatLng(p.lat, p.lng)).toList(growable: false);
+
+  static bool hasBoundsSpan(LatLngBounds bounds) =>
+      (bounds.north - bounds.south).abs() > 1e-6 ||
+      (bounds.east - bounds.west).abs() > 1e-6;
 }
 
 /// Renders a real OpenStreetMap preview automatically fitted to display the entire [routePoints].
@@ -63,13 +70,9 @@ class TripRouteMapPreview extends StatelessWidget {
       return fallback;
     }
 
-    final points = routePoints
-        .map((p) => LatLng(p.lat, p.lng))
-        .toList(growable: false);
+    final points = AppMapDefaults.toLatLngPoints(routePoints);
     final bounds = LatLngBounds.fromPoints(points);
-    final hasSpan =
-        (bounds.north - bounds.south).abs() > 1e-6 ||
-        (bounds.east - bounds.west).abs() > 1e-6;
+    final hasSpan = AppMapDefaults.hasBoundsSpan(bounds);
 
     final mapOptions = hasSpan
         ? MapOptions(
@@ -137,18 +140,18 @@ class TripRouteMapPreview extends StatelessWidget {
         MarkerLayer(
           markers: [
             if (points.length >= 2 && hasSpan) ...[
-              _buildEndpointMarker(
+              buildEndpointMarker(
                 point: points.first,
                 fillColor: AppColors.primary,
                 size: 11,
               ),
-              _buildEndpointMarker(
+              buildEndpointMarker(
                 point: points.last,
                 fillColor: accentColor,
                 size: 13,
               ),
             ] else
-              _buildEndpointMarker(
+              buildEndpointMarker(
                 point: points.first,
                 fillColor: accentColor,
                 size: 14,
@@ -161,12 +164,14 @@ class TripRouteMapPreview extends StatelessWidget {
     return interactive ? mapWidget : IgnorePointer(child: mapWidget);
   }
 
-  Marker _buildEndpointMarker({
+  static Marker buildEndpointMarker({
+    Key? key,
     required LatLng point,
     required Color fillColor,
     required double size,
   }) {
     return Marker(
+      key: key,
       point: point,
       width: size + 8,
       height: size + 8,
