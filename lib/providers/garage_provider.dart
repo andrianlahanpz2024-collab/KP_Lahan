@@ -9,12 +9,14 @@ import '../repositories/bikes_repository.dart';
 import '../repositories/notifications_repository.dart';
 import '../repositories/service_entries_repository.dart';
 import '../services/local_storage_service.dart';
+import '../services/offline_media_service.dart';
 import '../services/wear_alert_service.dart';
 
 /// Провайдер гаража, компонентів та журналу обслуговування з хмарною синхронізацією та локальним кешем
 class GarageProvider extends ChangeNotifier {
   final BikeDiaryStore _store;
   final LocalStorageService _storage;
+  final OfflineMediaService _offlineMedia;
   final BikesRepository? _bikesRepoOverride;
   final ServiceEntriesRepository? _serviceRepoOverride;
   final NotificationsRepository? _notificationsRepoOverride;
@@ -28,10 +30,13 @@ class GarageProvider extends ChangeNotifier {
   StreamSubscription<List<BikeModel>>? _bikesSubscription;
   StreamSubscription<List<ServiceEntry>>? _serviceSubscription;
   StreamSubscription<List<AppNotificationModel>>? _notificationsSubscription;
+  Timer? _offlineSyncTimer;
   String? _subscribedUserId;
 
   bool _isLoading = false;
   bool _hasLoadedInitialData = false;
+  bool _isSyncingPendingGarage = false;
+  int _inFlightBikeWrites = 0;
   String? _errorMessage;
   MutationStatus _mutationStatus = MutationStatus.idle;
   String? _mutationError;
@@ -50,6 +55,7 @@ class GarageProvider extends ChangeNotifier {
   GarageProvider({
     BikeDiaryStore? store,
     LocalStorageService? storage,
+    OfflineMediaService? offlineMediaService,
     BikesRepository? bikesRepository,
     ServiceEntriesRepository? serviceEntriesRepository,
     NotificationsRepository? notificationsRepository,
@@ -60,6 +66,7 @@ class GarageProvider extends ChangeNotifier {
     this.enableRealtimeSync = true,
   })  : _store = store ?? BikeDiaryStore.instance,
         _storage = storage ?? LocalStorageService.instance,
+        _offlineMedia = offlineMediaService ?? const OfflineMediaService(),
         _bikesRepoOverride = bikesRepository,
         _serviceRepoOverride = serviceEntriesRepository,
         _notificationsRepoOverride = notificationsRepository,
@@ -77,10 +84,19 @@ class GarageProvider extends ChangeNotifier {
     _emailNotifications = _storage.emailNotifications;
     _localeCode = _storage.localeCode;
     _unitSystem = _storage.unitSystem;
+    if (hasPendingGarageSync && enableRealtimeSync) {
+      _scheduleOfflineRetryTimer();
+    }
     if (Firebase.apps.isNotEmpty) {
       _authSubscription = _authRepo.authStateChanges.listen((user) {
         if (user == null) {
           _cancelCloudStreams();
+        } else if (_hasLoadedInitialData &&
+            _subscribedUserId != user.uid &&
+            !_isLoading) {
+          unawaited(loadGarageData());
+        } else if (hasPendingGarageSync) {
+          unawaited(syncPendingGarageData());
         }
       });
     }
@@ -91,6 +107,9 @@ class GarageProvider extends ChangeNotifier {
   MutationStatus get mutationStatus => _mutationStatus;
   bool get isSaving => _mutationStatus == MutationStatus.saving;
   String? get mutationError => _mutationError;
+  bool get hasPendingGarageSync =>
+      _storage.getPendingBikeIds().isNotEmpty ||
+      _storage.getPendingServiceIds().isNotEmpty;
   ComponentStatusFilter get componentFilter => _componentFilter;
   bool get sortNewestFirst => _sortNewestFirst;
 
@@ -254,6 +273,7 @@ class GarageProvider extends ChangeNotifier {
           (bikesRepo != null ||
               serviceRepo != null ||
               notificationsRepo != null)) {
+        await syncPendingGarageData();
         final remoteBikes =
             bikesRepo != null ? await bikesRepo.getBikes(uid) : null;
         final remoteLogs = serviceRepo != null
@@ -264,16 +284,17 @@ class GarageProvider extends ChangeNotifier {
               await notificationsRepo.getNotifications(uid);
           _replaceNotifications(remoteNotifications);
         }
+        final mergedBikes = remoteBikes != null
+            ? _mergeRemoteBikesWithPending(remoteBikes)
+            : null;
+        final mergedLogs = remoteLogs != null
+            ? _mergeRemoteServiceLogsWithPending(remoteLogs)
+            : null;
         _store.setBikesAndServiceLogs(
-          bikes: remoteBikes,
-          serviceLogs: remoteLogs,
+          bikes: mergedBikes,
+          serviceLogs: mergedLogs,
         );
-        if (remoteBikes != null) {
-          unawaited(_storage.saveBikes(remoteBikes));
-        }
-        if (remoteLogs != null) {
-          unawaited(_storage.saveServiceLogs(remoteLogs));
-        }
+        await _persistAsync();
         if (enableRealtimeSync && _hasFirebaseApp) {
           _attachCloudStreams(uid, bikesRepo, serviceRepo, notificationsRepo);
         }
@@ -295,14 +316,32 @@ class GarageProvider extends ChangeNotifier {
   Future<void> refreshBikeComponents(String bikeId) async {
     final uid = _currentUserId;
     final bikesRepo = _effectiveBikesRepo;
-    if (uid == null || uid.isEmpty || bikesRepo == null) return;
+    _errorMessage = null;
+    if (uid == null || uid.isEmpty || bikesRepo == null) {
+      notifyListeners();
+      return;
+    }
     try {
-      final components = await bikesRepo.getComponents(uid, bikeId);
+      await syncPendingGarageData();
+      if (_storage.getPendingBikeIds().contains(bikeId)) {
+        await _persistAsync();
+        notifyListeners();
+        return;
+      }
+      final remoteComponents = await bikesRepo
+          .getComponents(uid, bikeId)
+          .timeout(const Duration(seconds: 8));
+      final existingBike = _store.getBikeById(bikeId);
+      final ordered = existingBike != null
+          ? _preserveComponentOrder(existingBike.components, remoteComponents)
+          : remoteComponents;
       _store.updateTrackedComponents(
         bikeId: bikeId,
-        updatedComponents: components,
+        updatedComponents: ordered,
       );
-      unawaited(_storage.saveBikes(_store.bikes));
+      await _persistAsync();
+      notifyListeners();
+      await evaluateWearAlerts();
     } catch (e) {
       _errorMessage = e.toString().replaceAll('Exception: ', '');
       notifyListeners();
@@ -334,9 +373,14 @@ class GarageProvider extends ChangeNotifier {
     if (bikesRepo != null) {
       _bikesSubscription = bikesRepo.watchBikes(uid).listen(
         (bikes) {
-          _store.setBikesAndServiceLogs(bikes: bikes);
-          unawaited(_storage.saveBikes(bikes));
+          if (_inFlightBikeWrites > 0) return;
+          final merged = _mergeRemoteBikesWithPending(bikes);
+          _store.setBikesAndServiceLogs(bikes: merged);
+          unawaited(_storage.saveBikes(_store.bikes));
           notifyListeners();
+          if (hasPendingGarageSync) {
+            unawaited(syncPendingGarageData());
+          }
         },
         onError: (Object error) {
           _errorMessage = error.toString().replaceAll('Exception: ', '');
@@ -348,9 +392,13 @@ class GarageProvider extends ChangeNotifier {
     if (serviceRepo != null) {
       _serviceSubscription = serviceRepo.watchServiceEntries(uid).listen(
         (logs) {
-          _store.setBikesAndServiceLogs(serviceLogs: logs);
-          unawaited(_storage.saveServiceLogs(logs));
+          final merged = _mergeRemoteServiceLogsWithPending(logs);
+          _store.setBikesAndServiceLogs(serviceLogs: merged);
+          unawaited(_storage.saveServiceLogs(_store.allServiceEntries));
           notifyListeners();
+          if (hasPendingGarageSync) {
+            unawaited(syncPendingGarageData());
+          }
         },
         onError: (Object error) {
           _errorMessage = error.toString().replaceAll('Exception: ', '');
@@ -387,13 +435,186 @@ class GarageProvider extends ChangeNotifier {
   @override
   void dispose() {
     _authSubscription?.cancel();
+    _offlineSyncTimer?.cancel();
     _cancelCloudStreams();
     super.dispose();
   }
 
-  void _persist() {
-    unawaited(_storage.saveBikes(_store.bikes));
-    unawaited(_storage.saveServiceLogs(_store.allServiceEntries));
+  Future<void> _persistAsync() async {
+    await _storage.saveBikes(_store.bikes);
+    await _storage.saveServiceLogs(_store.allServiceEntries);
+  }
+
+  bool _isTransientSyncError(Object error) {
+    return error is TimeoutException ||
+        OfflineMediaService.isNetworkException(error);
+  }
+
+  List<BikeComponent> _preserveComponentOrder(
+    List<BikeComponent> existing,
+    List<BikeComponent> incoming,
+  ) {
+    if (existing.isEmpty) return incoming;
+    final byId = <String, BikeComponent>{
+      for (final c in incoming) c.id: c,
+    };
+    final ordered = <BikeComponent>[];
+    for (final prev in existing) {
+      final match = byId.remove(prev.id);
+      if (match != null) ordered.add(match);
+    }
+    ordered.addAll(byId.values);
+    return ordered;
+  }
+
+  List<BikeModel> _mergeRemoteBikesWithPending(List<BikeModel> remoteBikes) {
+    final pendingBikeIds = _storage.getPendingBikeIds().toSet();
+    final localById = <String, BikeModel>{
+      for (final b in _store.bikes) b.id: b,
+    };
+    final merged = <String, BikeModel>{};
+    for (final remote in remoteBikes) {
+      if (pendingBikeIds.contains(remote.id) && localById.containsKey(remote.id)) {
+        merged[remote.id] = localById[remote.id]!;
+      } else {
+        final local = localById[remote.id];
+        merged[remote.id] = local == null
+            ? remote
+            : remote.copyWith(
+                components: _preserveComponentOrder(
+                  local.components,
+                  remote.components,
+                ),
+              );
+      }
+    }
+    for (final id in pendingBikeIds) {
+      if (!merged.containsKey(id) && localById.containsKey(id)) {
+        merged[id] = localById[id]!;
+      }
+    }
+    return merged.values.toList();
+  }
+
+  List<ServiceEntry> _mergeRemoteServiceLogsWithPending(
+    List<ServiceEntry> remoteLogs,
+  ) {
+    final pendingIds = _storage.getPendingServiceIds().toSet();
+    final merged = <String, ServiceEntry>{
+      for (final entry in remoteLogs) entry.id: entry,
+    };
+    for (final local in _store.allServiceEntries) {
+      if (pendingIds.contains(local.id) && !merged.containsKey(local.id)) {
+        merged[local.id] = local;
+      }
+    }
+    final list = merged.values.toList()
+      ..sort((a, b) => b.date.compareTo(a.date));
+    return list;
+  }
+
+  void _scheduleOfflineRetryTimer() {
+    if (!enableRealtimeSync) return;
+    _offlineSyncTimer ??= Timer.periodic(const Duration(seconds: 12), (_) {
+      if (!hasPendingGarageSync) {
+        _offlineSyncTimer?.cancel();
+        _offlineSyncTimer = null;
+        return;
+      }
+      unawaited(syncPendingGarageData());
+    });
+  }
+
+  Future<void> _pushBikeSnapshotToRepo(
+    String uid,
+    BikesRepository repo,
+    BikeModel bike,
+  ) async {
+    _inFlightBikeWrites++;
+    try {
+      if (repo is FirestoreBikesRepository) {
+        await repo
+            .updateBikeWithComponents(uid, bike)
+            .timeout(const Duration(seconds: 8));
+      } else {
+        await repo
+            .saveComponents(uid, bike.id, bike.components)
+            .timeout(const Duration(seconds: 8));
+        await repo.updateBike(uid, bike).timeout(const Duration(seconds: 8));
+      }
+    } finally {
+      _inFlightBikeWrites--;
+    }
+  }
+
+  /// Досинхронізує відкладені зміни пробігу велосипедів, компонентів та записів ТО у Firestore.
+  Future<bool> syncPendingGarageData() async {
+    if (_isSyncingPendingGarage) return false;
+    final pendingServices = _storage.getPendingServiceIds();
+    final pendingBikes = _storage.getPendingBikeIds();
+    if (pendingServices.isEmpty && pendingBikes.isEmpty) {
+      _offlineSyncTimer?.cancel();
+      _offlineSyncTimer = null;
+      return true;
+    }
+
+    final uid = _currentUserId;
+    if (uid == null || uid.isEmpty) return false;
+
+    final online = await _offlineMedia.hasInternetConnection();
+    if (!online) {
+      _scheduleOfflineRetryTimer();
+      return false;
+    }
+
+    final serviceRepo = _effectiveServiceRepo;
+    final bikesRepo = _effectiveBikesRepo;
+    _isSyncingPendingGarage = true;
+    try {
+      for (final entryId in pendingServices) {
+        final entry = _store.getServiceEntryById(entryId);
+        if (entry == null) {
+          await _storage.removePendingServiceId(entryId);
+          continue;
+        }
+        if (serviceRepo == null) continue;
+        try {
+          await serviceRepo
+              .addServiceEntry(uid, entry)
+              .timeout(const Duration(seconds: 8));
+          await _storage.removePendingServiceId(entryId);
+        } catch (_) {}
+      }
+
+      for (final bikeId in pendingBikes) {
+        BikeModel? localBike;
+        for (final b in _store.bikes) {
+          if (b.id == bikeId) {
+            localBike = b;
+            break;
+          }
+        }
+        if (localBike == null) {
+          await _storage.removePendingBikeId(bikeId);
+          continue;
+        }
+        if (bikesRepo == null) continue;
+        try {
+          await _pushBikeSnapshotToRepo(uid, bikesRepo, localBike);
+          await _storage.removePendingBikeId(bikeId);
+        } catch (_) {}
+      }
+
+      if (!hasPendingGarageSync) {
+        _offlineSyncTimer?.cancel();
+        _offlineSyncTimer = null;
+      } else {
+        _scheduleOfflineRetryTimer();
+      }
+      return !hasPendingGarageSync;
+    } finally {
+      _isSyncingPendingGarage = false;
+    }
   }
 
   // ===================== FULL CRUD (ХМАРНА СИНХРОНІЗАЦІЯ + СТАН МУТАЦІЙ) =====================
@@ -426,7 +647,7 @@ class GarageProvider extends ChangeNotifier {
         if (uid != null && uid.isNotEmpty && bikesRepo != null) {
           await bikesRepo.setActiveBike(uid, bikeId);
         }
-        _persist();
+        await _persistAsync();
       } catch (e) {
         _store.setBikesAndServiceLogs(bikes: prevBikes);
         rethrow;
@@ -481,7 +702,7 @@ class GarageProvider extends ChangeNotifier {
         _store.insertBike(candidate);
         result = candidate;
       }
-      _persist();
+      await _persistAsync();
     });
     return ok ? result : null;
   }
@@ -516,10 +737,23 @@ class GarageProvider extends ChangeNotifier {
             uid.isNotEmpty &&
             bikesRepo != null &&
             updated != null) {
-          await bikesRepo.updateBike(uid, updated);
+          _inFlightBikeWrites++;
+          try {
+            await bikesRepo
+                .updateBike(uid, updated)
+                .timeout(const Duration(seconds: 8));
+          } finally {
+            _inFlightBikeWrites--;
+          }
         }
-        _persist();
+        await _persistAsync();
       } catch (e) {
+        if (_isTransientSyncError(e)) {
+          await _storage.enqueuePendingBikeId(bikeId);
+          _scheduleOfflineRetryTimer();
+          await _persistAsync();
+          return;
+        }
         _store.setBikesAndServiceLogs(bikes: prevBikes);
         rethrow;
       }
@@ -543,8 +777,12 @@ class GarageProvider extends ChangeNotifier {
           );
         }
       }
+      await _storage.removePendingBikeId(bikeId);
+      for (final e in linkedEntries) {
+        await _storage.removePendingServiceId(e.id);
+      }
       _store.deleteBike(bikeId);
-      _persist();
+      await _persistAsync();
     });
   }
 
@@ -553,17 +791,42 @@ class GarageProvider extends ChangeNotifier {
     required BikeComponent updatedComponent,
   }) {
     return _runMutation(() async {
+      final prevBikes = List<BikeModel>.from(_store.bikes);
       final uid = _currentUserId;
       final bikesRepo = _effectiveBikesRepo;
       final prepared = updatedComponent.copyWith(
         bikeId: bikeId,
         updatedAt: DateTime.now(),
       );
-      if (uid != null && uid.isNotEmpty && bikesRepo != null) {
-        await bikesRepo.updateComponent(uid, bikeId, prepared);
-      }
       _store.updateComponent(bikeId: bikeId, updatedComponent: prepared);
-      _persist();
+      try {
+        if (uid != null && uid.isNotEmpty && bikesRepo != null) {
+          final online = await _offlineMedia.hasInternetConnection();
+          if (!online) {
+            await _storage.enqueuePendingBikeId(bikeId);
+            _scheduleOfflineRetryTimer();
+          } else {
+            _inFlightBikeWrites++;
+            try {
+              await bikesRepo
+                  .updateComponent(uid, bikeId, prepared)
+                  .timeout(const Duration(seconds: 8));
+            } finally {
+              _inFlightBikeWrites--;
+            }
+          }
+        }
+        await _persistAsync();
+      } catch (e) {
+        if (_isTransientSyncError(e)) {
+          await _storage.enqueuePendingBikeId(bikeId);
+          _scheduleOfflineRetryTimer();
+          await _persistAsync();
+          return;
+        }
+        _store.setBikesAndServiceLogs(bikes: prevBikes);
+        rethrow;
+      }
     });
   }
 
@@ -590,10 +853,29 @@ class GarageProvider extends ChangeNotifier {
             uid.isNotEmpty &&
             bikesRepo != null &&
             updatedComp != null) {
-          await bikesRepo.updateComponent(uid, bikeId, updatedComp);
+          final online = await _offlineMedia.hasInternetConnection();
+          if (!online) {
+            await _storage.enqueuePendingBikeId(bikeId);
+            _scheduleOfflineRetryTimer();
+          } else {
+            _inFlightBikeWrites++;
+            try {
+              await bikesRepo
+                  .updateComponent(uid, bikeId, updatedComp)
+                  .timeout(const Duration(seconds: 8));
+            } finally {
+              _inFlightBikeWrites--;
+            }
+          }
         }
-        _persist();
+        await _persistAsync();
       } catch (e) {
+        if (_isTransientSyncError(e)) {
+          await _storage.enqueuePendingBikeId(bikeId);
+          _scheduleOfflineRetryTimer();
+          await _persistAsync();
+          return;
+        }
         _store.setBikesAndServiceLogs(bikes: prevBikes);
         rethrow;
       }
@@ -609,19 +891,44 @@ class GarageProvider extends ChangeNotifier {
     required List<BikeComponent> updatedComponents,
   }) async {
     final ok = await _runMutation(() async {
+      final prevBikes = List<BikeModel>.from(_store.bikes);
       final uid = _currentUserId;
       final bikesRepo = _effectiveBikesRepo;
       final prepared = updatedComponents
           .map((c) => c.copyWith(bikeId: bikeId))
           .toList();
-      if (uid != null && uid.isNotEmpty && bikesRepo != null) {
-        await bikesRepo.saveComponents(uid, bikeId, prepared);
-      }
       _store.updateTrackedComponents(
         bikeId: bikeId,
         updatedComponents: prepared,
       );
-      _persist();
+      try {
+        if (uid != null && uid.isNotEmpty && bikesRepo != null) {
+          final online = await _offlineMedia.hasInternetConnection();
+          if (!online) {
+            await _storage.enqueuePendingBikeId(bikeId);
+            _scheduleOfflineRetryTimer();
+          } else {
+            _inFlightBikeWrites++;
+            try {
+              await bikesRepo
+                  .saveComponents(uid, bikeId, prepared)
+                  .timeout(const Duration(seconds: 8));
+            } finally {
+              _inFlightBikeWrites--;
+            }
+          }
+        }
+        await _persistAsync();
+      } catch (e) {
+        if (_isTransientSyncError(e)) {
+          await _storage.enqueuePendingBikeId(bikeId);
+          _scheduleOfflineRetryTimer();
+          await _persistAsync();
+          return;
+        }
+        _store.setBikesAndServiceLogs(bikes: prevBikes);
+        rethrow;
+      }
     });
     if (ok) {
       await evaluateWearAlerts();
@@ -637,16 +944,22 @@ class GarageProvider extends ChangeNotifier {
       final uid = _currentUserId;
       final bikesRepo = _effectiveBikesRepo;
       if (uid != null && uid.isNotEmpty && bikesRepo != null) {
-        await bikesRepo.deleteComponent(uid, bikeId, componentId);
+        _inFlightBikeWrites++;
+        try {
+          await bikesRepo.deleteComponent(uid, bikeId, componentId);
+        } finally {
+          _inFlightBikeWrites--;
+        }
       }
       _store.deleteComponent(bikeId: bikeId, componentId: componentId);
-      _persist();
+      await _persistAsync();
     });
   }
 
   Future<bool> addServiceLog({
     required String bikeId,
     required String componentShortName,
+    String? componentId,
     required String workType,
     required double cost,
     required String notes,
@@ -654,17 +967,18 @@ class GarageProvider extends ChangeNotifier {
     String dateLabel = 'Oct 12, 2026',
   }) {
     return _runMutation(() async {
+      final prevBikes = List<BikeModel>.from(_store.bikes);
+      final prevLogs = List<ServiceEntry>.from(_store.allServiceEntries);
+
       final uid = _currentUserId;
       final serviceRepo = _effectiveServiceRepo;
       final bikesRepo = _effectiveBikesRepo;
       final bike = _store.getBikeById(bikeId);
-      final matchedComp = bike?.components
-          .where(
-            (c) =>
-                c.shortName.toLowerCase() == componentShortName.toLowerCase() ||
-                c.name.toLowerCase().contains(componentShortName.toLowerCase()),
-          )
-          .firstOrNull;
+      final matchedComp = _store.findComponent(
+        bikeId,
+        componentId: componentId,
+        componentShortName: componentShortName,
+      );
 
       final filterCat = workType.contains('Lube')
           ? 'Lube'
@@ -673,7 +987,7 @@ class GarageProvider extends ChangeNotifier {
       final candidate = ServiceEntry(
         id: 'srv-${DateTime.now().microsecondsSinceEpoch}',
         bikeId: bikeId,
-        componentId: matchedComp?.id ?? '',
+        componentId: matchedComp?.id ?? (componentId ?? ''),
         title: '$componentShortName $workType',
         componentShortName: componentShortName,
         workType: workType,
@@ -688,29 +1002,78 @@ class GarageProvider extends ChangeNotifier {
         resetCounter: resetWearCounter,
       );
 
-      ServiceEntry finalEntry = candidate;
-      if (uid != null && uid.isNotEmpty && serviceRepo != null) {
-        finalEntry = await serviceRepo.addServiceEntry(uid, candidate);
-        if (resetWearCounter && matchedComp != null && bikesRepo != null) {
-          await bikesRepo.updateComponent(
-            uid,
-            bikeId,
-            matchedComp.copyWith(currentUsage: 0, updatedAt: DateTime.now()),
-          );
+      _store.insertServiceEntry(candidate);
+      await _persistAsync();
+
+      var serviceSynced = serviceRepo == null;
+      var compSynced = !(resetWearCounter && matchedComp != null) || bikesRepo == null;
+
+      try {
+        if (uid != null && uid.isNotEmpty && (serviceRepo != null || bikesRepo != null)) {
+          final online = await _offlineMedia.hasInternetConnection();
+          if (!online) {
+            if (serviceRepo != null) {
+              await _storage.enqueuePendingServiceId(candidate.id);
+            }
+            if (resetWearCounter && matchedComp != null && bikesRepo != null) {
+              await _storage.enqueuePendingBikeId(bikeId);
+            }
+            _scheduleOfflineRetryTimer();
+          } else {
+            if (serviceRepo != null) {
+              final savedEntry = await serviceRepo
+                  .addServiceEntry(uid, candidate)
+                  .timeout(const Duration(seconds: 8));
+              _store.insertServiceEntry(savedEntry);
+              serviceSynced = true;
+            }
+            if (resetWearCounter && matchedComp != null && bikesRepo != null) {
+              _inFlightBikeWrites++;
+              try {
+                await bikesRepo
+                    .updateComponent(
+                      uid,
+                      bikeId,
+                      matchedComp.copyWith(
+                        currentUsage: 0,
+                        updatedAt: DateTime.now(),
+                      ),
+                    )
+                    .timeout(const Duration(seconds: 8));
+                compSynced = true;
+              } finally {
+                _inFlightBikeWrites--;
+              }
+            }
+          }
+        }
+      } catch (e) {
+        if (_isTransientSyncError(e)) {
+          if (!serviceSynced && serviceRepo != null) {
+            await _storage.enqueuePendingServiceId(candidate.id);
+          }
+          if (!compSynced && resetWearCounter && matchedComp != null) {
+            await _storage.enqueuePendingBikeId(bikeId);
+          }
+          _scheduleOfflineRetryTimer();
+        } else {
+          _store.setBikesAndServiceLogs(bikes: prevBikes, serviceLogs: prevLogs);
+          await _persistAsync();
+          rethrow;
         }
       }
 
-      _store.insertServiceEntry(finalEntry);
       if (resetWearCounter && matchedComp != null) {
         await _markComponentNotificationsResolved(bikeId, matchedComp.id);
       }
-      _persist();
+      await _persistAsync();
     });
   }
 
   Future<bool> updateServiceLog({
     required String entryId,
     required String componentShortName,
+    String? componentId,
     required String workType,
     required double cost,
     required String notes,
@@ -723,6 +1086,7 @@ class GarageProvider extends ChangeNotifier {
       _store.updateServiceEntry(
         entryId: entryId,
         componentShortName: componentShortName,
+        componentId: componentId,
         workType: workType,
         cost: cost,
         notes: notes,
@@ -734,58 +1098,70 @@ class GarageProvider extends ChangeNotifier {
         final serviceRepo = _effectiveServiceRepo;
         final bikesRepo = _effectiveBikesRepo;
         final updatedEntry = _store.getServiceEntryById(entryId);
-        if (uid != null && uid.isNotEmpty && updatedEntry != null) {
-          if (serviceRepo != null) {
-            await serviceRepo.updateServiceEntry(uid, updatedEntry);
-          }
-          if (resetWearCounter) {
-            final bike = _store.getBikeById(updatedEntry.bikeId);
-            final matchedComp = bike?.components
-                .where(
-                  (c) =>
-                      c.shortName.toLowerCase() ==
-                          componentShortName.toLowerCase() ||
-                      c.name
-                          .toLowerCase()
-                          .contains(componentShortName.toLowerCase()),
-                )
-                .firstOrNull;
-            if (matchedComp != null) {
-              if (bikesRepo != null) {
-                await bikesRepo.updateComponent(
-                  uid,
-                  updatedEntry.bikeId,
-                  matchedComp,
-                );
-              }
-              await _markComponentNotificationsResolved(
+        final matchedComp = updatedEntry == null
+            ? null
+            : _store.findComponent(
                 updatedEntry.bikeId,
-                matchedComp.id,
+                componentId: componentId ?? updatedEntry.componentId,
+                componentShortName: componentShortName,
               );
+
+        if (uid != null && uid.isNotEmpty && updatedEntry != null) {
+          final online = await _offlineMedia.hasInternetConnection();
+          if (!online) {
+            if (serviceRepo != null) {
+              await _storage.enqueuePendingServiceId(updatedEntry.id);
+            }
+            if (resetWearCounter && matchedComp != null && bikesRepo != null) {
+              await _storage.enqueuePendingBikeId(updatedEntry.bikeId);
+            }
+            _scheduleOfflineRetryTimer();
+          } else {
+            if (serviceRepo != null) {
+              await serviceRepo
+                  .updateServiceEntry(uid, updatedEntry)
+                  .timeout(const Duration(seconds: 8));
+            }
+            if (resetWearCounter && matchedComp != null) {
+              if (bikesRepo != null) {
+                _inFlightBikeWrites++;
+                try {
+                  await bikesRepo
+                      .updateComponent(
+                        uid,
+                        updatedEntry.bikeId,
+                        matchedComp,
+                      )
+                      .timeout(const Duration(seconds: 8));
+                } finally {
+                  _inFlightBikeWrites--;
+                }
+              }
             }
           }
-        } else if (resetWearCounter && updatedEntry != null) {
-          final bike = _store.getBikeById(updatedEntry.bikeId);
-          final matchedComp = bike?.components
-              .where(
-                (c) =>
-                    c.shortName.toLowerCase() ==
-                        componentShortName.toLowerCase() ||
-                    c.name
-                        .toLowerCase()
-                        .contains(componentShortName.toLowerCase()),
-              )
-              .firstOrNull;
-          if (matchedComp != null) {
-            await _markComponentNotificationsResolved(
-              updatedEntry.bikeId,
-              matchedComp.id,
-            );
-          }
         }
-        _persist();
+        if (resetWearCounter && matchedComp != null && updatedEntry != null) {
+          await _markComponentNotificationsResolved(
+            updatedEntry.bikeId,
+            matchedComp.id,
+          );
+        }
+        await _persistAsync();
       } catch (e) {
+        if (_isTransientSyncError(e)) {
+          final updatedEntry = _store.getServiceEntryById(entryId);
+          if (updatedEntry != null) {
+            await _storage.enqueuePendingServiceId(updatedEntry.id);
+            if (resetWearCounter) {
+              await _storage.enqueuePendingBikeId(updatedEntry.bikeId);
+            }
+            _scheduleOfflineRetryTimer();
+          }
+          await _persistAsync();
+          return;
+        }
         _store.setBikesAndServiceLogs(bikes: prevBikes, serviceLogs: prevLogs);
+        await _persistAsync();
         rethrow;
       }
     });
@@ -798,8 +1174,9 @@ class GarageProvider extends ChangeNotifier {
       if (uid != null && uid.isNotEmpty && serviceRepo != null) {
         await serviceRepo.deleteServiceEntry(uid, entryId);
       }
+      await _storage.removePendingServiceId(entryId);
       _store.deleteServiceEntry(entryId);
-      _persist();
+      await _persistAsync();
     });
   }
 
@@ -815,26 +1192,28 @@ class GarageProvider extends ChangeNotifier {
       distanceDeltaKm: distanceDeltaKm,
     );
     if (updatedBike == null) return;
-    _persist();
+    await _persistAsync();
     notifyListeners();
 
     final uid = _currentUserId;
     final bikesRepo = _effectiveBikesRepo;
     if (uid != null && uid.isNotEmpty && bikesRepo != null) {
-      try {
-        await bikesRepo
-            .updateBike(uid, updatedBike)
-            .timeout(const Duration(seconds: 4));
-        await bikesRepo
-            .saveComponents(
-              uid,
-              updatedBike.id,
-              updatedBike.components,
-            )
-            .timeout(const Duration(seconds: 4));
-      } catch (e) {
-        _errorMessage = e.toString().replaceAll('Exception: ', '');
-        notifyListeners();
+      final online = await _offlineMedia.hasInternetConnection();
+      if (!online) {
+        await _storage.enqueuePendingBikeId(updatedBike.id);
+        _scheduleOfflineRetryTimer();
+      } else {
+        try {
+          await _pushBikeSnapshotToRepo(uid, bikesRepo, updatedBike);
+          await _storage.removePendingBikeId(updatedBike.id);
+        } catch (e) {
+          await _storage.enqueuePendingBikeId(updatedBike.id);
+          _scheduleOfflineRetryTimer();
+          if (!_isTransientSyncError(e)) {
+            _errorMessage = e.toString().replaceAll('Exception: ', '');
+            notifyListeners();
+          }
+        }
       }
     }
 

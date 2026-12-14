@@ -122,11 +122,12 @@ class FirestoreBikesRepository implements BikesRepository {
     return bikeToSave;
   }
 
-  @override
-  Future<void> updateBike(String userId, BikeModel bike) async {
+  Future<void> _addBikeUpdateToBatch(
+    WriteBatch batch,
+    String userId,
+    BikeModel bike,
+  ) async {
     final bikesRef = _bikesCollection(userId);
-    final batch = _firestore.batch();
-
     if (bike.isActive) {
       final existing = await bikesRef.get();
       for (final doc in existing.docs) {
@@ -142,6 +143,31 @@ class FirestoreBikesRepository implements BikesRepository {
       prepared.toFirestore(),
       SetOptions(merge: true),
     );
+  }
+
+  @override
+  Future<void> updateBike(String userId, BikeModel bike) async {
+    final batch = _firestore.batch();
+    await _addBikeUpdateToBatch(batch, userId, bike);
+    await batch.commit();
+  }
+
+  /// Атомарно оновлює пробіг велосипеда та його компоненти одним Firestore WriteBatch.
+  Future<void> updateBikeWithComponents(String userId, BikeModel bike) async {
+    final batch = _firestore.batch();
+    await _addBikeUpdateToBatch(batch, userId, bike);
+
+    final compRef = _componentsCollection(userId, bike.id);
+    for (final component in bike.components) {
+      final docRef =
+          component.id.isNotEmpty ? compRef.doc(component.id) : compRef.doc();
+      final prepared = component.copyWith(
+        id: docRef.id,
+        bikeId: bike.id,
+        updatedAt: component.updatedAt ?? DateTime.now(),
+      );
+      batch.set(docRef, prepared.toFirestore(), SetOptions(merge: true));
+    }
     await batch.commit();
   }
 
@@ -210,6 +236,11 @@ class FirestoreBikesRepository implements BikesRepository {
       final prepared = component.copyWith(id: docRef.id, bikeId: bikeId);
       batch.set(docRef, prepared.toFirestore(), SetOptions(merge: true));
     }
+    batch.set(
+      _bikesCollection(userId).doc(bikeId),
+      {'componentsUpdatedAt': FieldValue.serverTimestamp()},
+      SetOptions(merge: true),
+    );
     await batch.commit();
   }
 
@@ -224,7 +255,14 @@ class FirestoreBikesRepository implements BikesRepository {
       bikeId: bikeId,
       updatedAt: DateTime.now(),
     );
-    await docRef.set(prepared.toFirestore(), SetOptions(merge: true));
+    final batch = _firestore.batch();
+    batch.set(docRef, prepared.toFirestore(), SetOptions(merge: true));
+    batch.set(
+      _bikesCollection(userId).doc(bikeId),
+      {'componentsUpdatedAt': FieldValue.serverTimestamp()},
+      SetOptions(merge: true),
+    );
+    await batch.commit();
   }
 
   @override
@@ -233,6 +271,13 @@ class FirestoreBikesRepository implements BikesRepository {
     String bikeId,
     String componentId,
   ) async {
-    await _componentsCollection(userId, bikeId).doc(componentId).delete();
+    final batch = _firestore.batch();
+    batch.delete(_componentsCollection(userId, bikeId).doc(componentId));
+    batch.set(
+      _bikesCollection(userId).doc(bikeId),
+      {'componentsUpdatedAt': FieldValue.serverTimestamp()},
+      SetOptions(merge: true),
+    );
+    await batch.commit();
   }
 }

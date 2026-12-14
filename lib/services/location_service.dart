@@ -42,6 +42,21 @@ class LocationSample {
   }
 }
 
+/// Конфігурація постійного фонового сервісу запису поїздки (Android Foreground Service / iOS background)
+class BackgroundLocationConfig {
+  final String notificationTitle;
+  final String notificationText;
+  final String notificationChannelName;
+  final bool enableWakeLock;
+
+  const BackgroundLocationConfig({
+    required this.notificationTitle,
+    required this.notificationText,
+    this.notificationChannelName = 'Ride Tracking',
+    this.enableWakeLock = true,
+  });
+}
+
 /// Абстракція сервісу геолокації для реальної позиції та стеження за переміщенням
 abstract class LocationService {
   Future<LocationAccessStatus> ensurePermission({bool requestIfDenied = true});
@@ -52,6 +67,7 @@ abstract class LocationService {
   Stream<LocationSample> watchPosition({
     int distanceFilterMeters = 2,
     GpsPrecision precision = GpsPrecision.highAccuracy,
+    BackgroundLocationConfig? backgroundConfig,
   });
   Future<bool> openLocationSettings();
   Future<bool> openAppSettings();
@@ -61,11 +77,22 @@ abstract class LocationService {
 class GeolocatorAppLocationService implements LocationService {
   const GeolocatorAppLocationService();
 
-  LocationAccuracy _accuracyFor(GpsPrecision precision) => switch (precision) {
-        GpsPrecision.highAccuracy => LocationAccuracy.high,
-        GpsPrecision.balanced => LocationAccuracy.medium,
-        GpsPrecision.batterySaver => LocationAccuracy.low,
-      };
+  LocationAccuracy _accuracyFor(
+    GpsPrecision precision, {
+    bool isActiveRide = false,
+  }) {
+    if (isActiveRide && precision == GpsPrecision.balanced) {
+      // During active background ride recording, keep GPS hardware active at
+      // balanced update intervals so turns are captured accurately instead of
+      // falling back to coarse cell-tower jumps.
+      return LocationAccuracy.high;
+    }
+    return switch (precision) {
+      GpsPrecision.highAccuracy => LocationAccuracy.high,
+      GpsPrecision.balanced => LocationAccuracy.medium,
+      GpsPrecision.batterySaver => LocationAccuracy.low,
+    };
+  }
 
   Duration _intervalFor(GpsPrecision precision) => switch (precision) {
         GpsPrecision.highAccuracy => const Duration(seconds: 2),
@@ -155,19 +182,50 @@ class GeolocatorAppLocationService implements LocationService {
   Stream<LocationSample> watchPosition({
     int distanceFilterMeters = 2,
     GpsPrecision precision = GpsPrecision.highAccuracy,
+    BackgroundLocationConfig? backgroundConfig,
   }) {
-    final accuracy = _accuracyFor(precision);
+    final isBackgroundRide = backgroundConfig != null;
+    final accuracy = _accuracyFor(precision, isActiveRide: isBackgroundRide);
     final distanceFilter = _distanceFilterFor(precision, distanceFilterMeters);
-    final settings = (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
-        ? AndroidSettings(
-            accuracy: accuracy,
-            distanceFilter: distanceFilter,
-            intervalDuration: _intervalFor(precision),
-          )
-        : LocationSettings(
-            accuracy: accuracy,
-            distanceFilter: distanceFilter,
-          );
+    final LocationSettings settings;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      settings = AndroidSettings(
+        accuracy: accuracy,
+        distanceFilter: distanceFilter,
+        intervalDuration: _intervalFor(precision),
+        foregroundNotificationConfig: backgroundConfig != null
+            ? ForegroundNotificationConfig(
+                notificationTitle: backgroundConfig.notificationTitle,
+                notificationText: backgroundConfig.notificationText,
+                notificationChannelName:
+                    backgroundConfig.notificationChannelName,
+                notificationIcon: const AndroidResource(
+                  name: 'ic_launcher',
+                  defType: 'mipmap',
+                ),
+                enableWakeLock: backgroundConfig.enableWakeLock,
+                setOngoing: true,
+              )
+            : null,
+      );
+    } else if (!kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.iOS ||
+            defaultTargetPlatform == TargetPlatform.macOS)) {
+      settings = AppleSettings(
+        accuracy: accuracy,
+        distanceFilter: distanceFilter,
+        activityType:
+            isBackgroundRide ? ActivityType.fitness : ActivityType.other,
+        allowBackgroundLocationUpdates: isBackgroundRide,
+        pauseLocationUpdatesAutomatically: !isBackgroundRide,
+        showBackgroundLocationIndicator: isBackgroundRide,
+      );
+    } else {
+      settings = LocationSettings(
+        accuracy: accuracy,
+        distanceFilter: distanceFilter,
+      );
+    }
     return Geolocator.getPositionStream(
       locationSettings: settings,
     ).map(LocationSample.fromPosition);
@@ -201,6 +259,7 @@ class NoopLocationService implements LocationService {
   Stream<LocationSample> watchPosition({
     int distanceFilterMeters = 2,
     GpsPrecision precision = GpsPrecision.highAccuracy,
+    BackgroundLocationConfig? backgroundConfig,
   }) =>
       const Stream.empty();
 

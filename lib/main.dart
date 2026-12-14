@@ -257,7 +257,12 @@ class _OfflineSyncLifecycleHostState extends State<_OfflineSyncLifecycleHost>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
       unawaited(context.read<BikeDiaryProvider>().syncPendingOfflineData());
-      unawaited(context.read<GarageProvider>().evaluateWearAlerts());
+      final garageProvider = context.read<GarageProvider>();
+      unawaited(
+        garageProvider.syncPendingGarageData().then(
+          (_) => garageProvider.evaluateWearAlerts(),
+        ),
+      );
     }
   }
 

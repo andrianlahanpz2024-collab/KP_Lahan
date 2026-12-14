@@ -1172,6 +1172,133 @@ void main() {
       },
     );
   });
+  group('RideMetricsTracker background duration & route sync', () {
+    test(
+      'syncElapsedSeconds catches up after background pause and preserves curved route',
+      () {
+        final tracker = RideMetricsTracker();
+        final t0 = DateTime(2026, 12, 14, 10, 0, 0);
+
+        tracker.start(
+          initialPoint: const LatLng(49.8397, 24.0297),
+          initialAltitude: 290.0,
+          initialSampleTimestamp: t0,
+          timestamp: t0,
+        );
+
+        for (var i = 0; i < 5; i++) {
+          tracker.tickSecond();
+        }
+        expect(tracker.elapsedSeconds, 5);
+
+        // Background GPS stream keeps delivering intermediate turns.
+        tracker.recordSample(
+          LocationSample(
+            latitude: 49.8442,
+            longitude: 24.0297,
+            altitude: 295.0,
+            accuracyMeters: 8.0,
+            timestamp: t0.add(const Duration(minutes: 5)),
+          ),
+        );
+        tracker.recordSample(
+          LocationSample(
+            latitude: 49.8442,
+            longitude: 24.0436,
+            altitude: 300.0,
+            accuracyMeters: 8.0,
+            timestamp: t0.add(const Duration(minutes: 10)),
+          ),
+        );
+        tracker.recordSample(
+          LocationSample(
+            latitude: 49.8397,
+            longitude: 24.0436,
+            altitude: 292.0,
+            accuracyMeters: 8.0,
+            timestamp: t0.add(const Duration(minutes: 15)),
+          ),
+        );
+
+        // Wall-clock sync catches up from 5s to 15 min (900s) upon resume.
+        tracker.syncElapsedSeconds(now: t0.add(const Duration(minutes: 15)));
+        expect(tracker.elapsedSeconds, 900);
+        expect(tracker.durationMinutes, 15);
+        expect(tracker.polylinePoints.length, 4);
+        expect(tracker.distanceKm, closeTo(2.0, 0.15));
+        expect(tracker.avgSpeedKmh, closeTo(8.0, 0.6));
+
+        final summary = tracker.stop(
+          endedAt: t0.add(const Duration(minutes: 15)),
+        );
+        expect(summary.elapsedSeconds, 900);
+        expect(summary.routePoints.length, 4);
+      },
+    );
+
+    test(
+      'currentSpeedKmh tracks sensor speed, infers delta speed, ignores spikes, and resets on stop',
+      () {
+        final tracker = RideMetricsTracker();
+        final t0 = DateTime(2026, 12, 14, 12, 0, 0);
+
+        tracker.start(
+          initialPoint: const LatLng(49.8397, 24.0297),
+          initialSampleTimestamp: t0,
+          timestamp: t0,
+        );
+        expect(tracker.currentSpeedKmh, 0.0);
+
+        // Sensor speed 6.0 m/s -> 21.6 km/h
+        tracker.recordSample(
+          LocationSample(
+            latitude: 49.8403,
+            longitude: 24.0297,
+            speedMps: 6.0,
+            accuracyMeters: 8.0,
+            timestamp: t0.add(const Duration(seconds: 10)),
+          ),
+        );
+        expect(tracker.currentSpeedKmh, closeTo(21.6, 0.1));
+
+        // GPS spike (>35 m/s) does not corrupt currentSpeedKmh
+        tracker.recordSample(
+          LocationSample(
+            latitude: 49.8409,
+            longitude: 24.0297,
+            speedMps: 80.0,
+            accuracyMeters: 8.0,
+            timestamp: t0.add(const Duration(seconds: 20)),
+          ),
+        );
+        expect(tracker.currentSpeedKmh, closeTo(21.6, 0.1));
+
+        // Movement sample without sensor speed infers speed (~55.6 m / 10 s = 5.56 m/s ≈ 20.0 km/h)
+        tracker.recordSample(
+          LocationSample(
+            latitude: 49.8414,
+            longitude: 24.0297,
+            speedMps: 0.0,
+            accuracyMeters: 8.0,
+            timestamp: t0.add(const Duration(seconds: 30)),
+          ),
+        );
+        expect(tracker.currentSpeedKmh, closeTo(20.0, 1.5));
+
+        // Stationary fix drops current speed back to 0.0 km/h
+        tracker.recordSample(
+          LocationSample(
+            latitude: 49.8414,
+            longitude: 24.0297,
+            speedMps: 0.0,
+            accuracyMeters: 8.0,
+            timestamp: t0.add(const Duration(seconds: 40)),
+          ),
+        );
+        expect(tracker.currentSpeedKmh, 0.0);
+      },
+    );
+  });
 }
 
 class _MetersStubLocationService implements LocationService {
@@ -1200,6 +1327,7 @@ class _MetersStubLocationService implements LocationService {
   Stream<LocationSample> watchPosition({
     int distanceFilterMeters = 2,
     GpsPrecision precision = GpsPrecision.highAccuracy,
+    BackgroundLocationConfig? backgroundConfig,
   }) =>
       const Stream<LocationSample>.empty();
 }

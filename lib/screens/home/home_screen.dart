@@ -49,7 +49,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   static const LatLng _defaultUserLocation = LatLng(47.6395, -122.3365);
   static const double _defaultZoom = 14.0;
   static const double _minZoom = 2.2;
@@ -79,6 +79,8 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isMapReady = false;
   LocationAccessStatus? _locationStatus;
   GpsPrecision _activePrecision = GpsPrecision.highAccuracy;
+  String _activeLocaleCode = 'en';
+  bool _isAppForeground = true;
 
   bool _isTracking = false;
   final RideMetricsTracker _rideTracker = RideMetricsTracker();
@@ -94,11 +96,13 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _tileProvider = widget.tileProvider ?? _createDefaultTileProvider();
     _locationService =
         widget.locationService ?? _createDefaultLocationService();
     _activePrecision =
         context.maybeReadProfile()?.gpsPrecision ?? GpsPrecision.highAccuracy;
+    _activeLocaleCode = context.maybeReadProfile()?.localeCode ?? 'en';
 
     _mapEventSub = _mapController.mapEventStream.listen((event) {
       if (!mounted || !_followUserLocation) return;
@@ -121,11 +125,18 @@ class _HomeScreenState extends State<HomeScreen> {
     super.didChangeDependencies();
     final nextPrecision =
         context.maybeWatchProfile()?.gpsPrecision ?? GpsPrecision.highAccuracy;
-    if (nextPrecision != _activePrecision) {
-      _activePrecision = nextPrecision;
-      if (_locationStatus == LocationAccessStatus.granted) {
-        _resubscribeLocationStream(nextPrecision);
-      }
+    final nextLocaleCode = context.l10n.languageCode;
+    final precisionChanged = nextPrecision != _activePrecision;
+    final localeChangedWhileTracking =
+        _isTracking && nextLocaleCode != _activeLocaleCode;
+    _activePrecision = nextPrecision;
+    _activeLocaleCode = nextLocaleCode;
+    if ((precisionChanged || localeChangedWhileTracking) &&
+        _locationStatus == LocationAccessStatus.granted) {
+      _resubscribeLocationStream(
+        nextPrecision,
+        backgroundTracking: _isTracking,
+      );
     }
   }
 
@@ -135,17 +146,41 @@ class _HomeScreenState extends State<HomeScreen> {
         GpsPrecision.batterySaver => 30,
       };
 
-  void _resubscribeLocationStream(GpsPrecision precision) {
+  BackgroundLocationConfig _buildBackgroundConfig() {
+    final l10n = context.l10nRead;
+    return BackgroundLocationConfig(
+      notificationTitle: l10n.tr(
+        'Bike Diary — Recording Ride',
+        'Bike Diary — Запис поїздки',
+      ),
+      notificationText: l10n.tr(
+        'Tracking your route and ride time in background',
+        'Відстеження маршруту та часу у фоновому режимі',
+      ),
+      notificationChannelName: l10n.tr(
+        'Ride Tracking',
+        'Трекінг поїздки',
+      ),
+      enableWakeLock: true,
+    );
+  }
+
+  void _resubscribeLocationStream(
+    GpsPrecision precision, {
+    bool? backgroundTracking,
+  }) {
+    final activeBackground = backgroundTracking ?? _isTracking;
     _positionSub?.cancel();
     _positionSub = _locationService
         .watchPosition(
           distanceFilterMeters: _distanceFilterFor(precision),
           precision: precision,
+          backgroundConfig: activeBackground ? _buildBackgroundConfig() : null,
         )
         .listen(
           (sample) => _applyLocationSample(
             sample,
-            moveCamera: _followUserLocation,
+            moveCamera: _followUserLocation && _isAppForeground,
           ),
           onError: (_) {},
         );
@@ -187,7 +222,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _activePrecision = precision;
 
     if (_positionSub == null) {
-      _resubscribeLocationStream(precision);
+      _resubscribeLocationStream(precision, backgroundTracking: _isTracking);
     }
 
     final lastKnown = await _locationService.getLastKnownPosition();
@@ -229,6 +264,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
       if (_isTracking) {
         _rideTracker.recordSample(sample);
+        _rideTracker.syncElapsedSeconds();
         if (!_locationResolutionStarted) {
           _beginRideLocationResolution(sample.latitude, sample.longitude);
         }
@@ -236,7 +272,7 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     _userLocationNotifier.value = nextPoint;
 
-    if (moveCamera && _isMapReady) {
+    if (moveCamera && _isMapReady && _isAppForeground) {
       final targetZoom = math.max(_mapController.camera.zoom, _defaultZoom);
       _mapController.move(nextPoint, targetZoom);
     }
@@ -288,7 +324,51 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final isForeground = state == AppLifecycleState.resumed;
+    _isAppForeground = isForeground;
+
+    if (!isForeground || !mounted) {
+      return;
+    }
+
+    if (_isTracking) {
+      setState(() {
+        _rideTracker.syncElapsedSeconds();
+      });
+
+      if (_followUserLocation && _isMapReady && _hasRealLocation) {
+        final targetZoom = math.max(_mapController.camera.zoom, _defaultZoom);
+        _mapController.move(_userLocation, targetZoom);
+      }
+
+      if (_locationStatus == LocationAccessStatus.granted) {
+        if (_positionSub == null) {
+          _resubscribeLocationStream(
+            _activePrecision,
+            backgroundTracking: true,
+          );
+        }
+        unawaited(_refreshPositionOnResume());
+      }
+    }
+  }
+
+  Future<void> _refreshPositionOnResume() async {
+    final sample = await _locationService.getCurrentPosition(
+      precision: _activePrecision,
+    );
+    if (sample != null && mounted) {
+      _applyLocationSample(
+        sample,
+        moveCamera: _followUserLocation,
+      );
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _trackingTimer?.cancel();
     _positionSub?.cancel();
     _mapEventSub?.cancel();
@@ -342,13 +422,16 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       }
     });
-    if (_locationStatus != LocationAccessStatus.granted) {
+    if (_locationStatus == LocationAccessStatus.granted) {
+      _resubscribeLocationStream(_activePrecision, backgroundTracking: true);
+    } else {
       _initLocationTracking(requestPermission: true);
     }
     _trackingTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       setState(() {
         _rideTracker.tickSecond();
+        _rideTracker.syncElapsedSeconds();
       });
     });
   }
@@ -356,6 +439,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _stopTracking() async {
     _trackingTimer?.cancel();
     _trackingTimer = null;
+    _rideTracker.syncElapsedSeconds();
     final summary = _rideTracker.stop();
     final pendingLocationFuture = _pendingLocationResolution;
     final cachedLocation = _resolvedRideLocationName;
@@ -369,6 +453,10 @@ class _HomeScreenState extends State<HomeScreen> {
       _pendingLocationResolution = null;
       _locationResolutionStarted = false;
     });
+
+    if (_locationStatus == LocationAccessStatus.granted) {
+      _resubscribeLocationStream(_activePrecision, backgroundTracking: false);
+    }
 
     String resolvedLocation;
     if (cachedLocation != null && cachedLocation.trim().isNotEmpty) {
@@ -1571,16 +1659,73 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _buildBannerMetric({
+    required String label,
+    required String value,
+    required Alignment alignment,
+    required CrossAxisAlignment crossAxisAlignment,
+    double letterSpacing = 0.5,
+    double valueFontSize = 16,
+    Color valueColor = Colors.white,
+  }) {
+    return Column(
+      crossAxisAlignment: crossAxisAlignment,
+      children: [
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: alignment,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 9.5,
+              fontWeight: FontWeight.bold,
+              letterSpacing: letterSpacing,
+              color: AppColors.textSecondary,
+            ),
+          ),
+        ),
+        const SizedBox(height: 2),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: alignment,
+          child: Text(
+            value,
+            style: TextStyle(
+              fontSize: valueFontSize,
+              fontWeight: FontWeight.bold,
+              color: valueColor,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildLiveTrackingBanner() {
+    final l10n = context.l10n;
     final profile = context.maybeWatchProfile();
     final distanceKm = _rideTracker.distanceMeters / 1000.0;
     final distanceLabel =
         profile?.formatDistanceValue(distanceKm, decimals: 2) ??
         distanceKm.toStringAsFixed(2);
     final distanceUnit = profile?.distanceUnit ?? 'km';
+    final currentSpeedKmh = _rideTracker.currentSpeedKmh;
+    final convertedSpeed =
+        profile?.convertSpeed(currentSpeedKmh) ?? currentSpeedKmh;
+    final speedLabel = convertedSpeed.toStringAsFixed(1);
+    final speedUnit =
+        profile?.speedUnit ?? (l10n.isUk ? 'км/год' : 'km/h');
+    final divider = Container(
+      width: 1,
+      height: 30,
+      margin: const EdgeInsets.symmetric(horizontal: 6),
+      color: const Color(0xFF26382A),
+    );
+
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       decoration: BoxDecoration(
         color: const Color(0xFF142017),
         borderRadius: BorderRadius.circular(18),
@@ -1594,64 +1739,50 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Row(
-            children: [
-              const Icon(
-                Icons.timer_outlined,
-                color: AppColors.primary,
-                size: 20,
-              ),
-              const SizedBox(width: 10),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    context.l10n.tr('ELAPSED TIME', 'ТРИВАЛІСТЬ'),
-                    style: const TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 0.8,
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    _formatDuration(_rideTracker.elapsedSeconds),
-                    style: const TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                      fontFeatures: [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                context.l10n.tr('DISTANCE', 'ВІДСТАНЬ'),
-                style: const TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 0.8,
-                  color: AppColors.textSecondary,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                '$distanceLabel $distanceUnit',
-                style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
+          Expanded(
+            flex: 9,
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.timer_outlined,
                   color: AppColors.primary,
+                  size: 18,
                 ),
-              ),
-            ],
+                const SizedBox(width: 7),
+                Expanded(
+                  child: _buildBannerMetric(
+                    label: l10n.tr('ELAPSED TIME', 'ТРИВАЛІСТЬ'),
+                    value: _formatDuration(_rideTracker.elapsedSeconds),
+                    alignment: Alignment.centerLeft,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    valueFontSize: 18,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          divider,
+          Expanded(
+            flex: 12,
+            child: _buildBannerMetric(
+              label: l10n.tr('CURRENT SPEED', 'ТЕПЕРІШНЯ ШВИДКІСТЬ'),
+              value: '$speedLabel $speedUnit',
+              alignment: Alignment.center,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              letterSpacing: 0.4,
+            ),
+          ),
+          divider,
+          Expanded(
+            flex: 8,
+            child: _buildBannerMetric(
+              label: l10n.tr('DISTANCE', 'ВІДСТАНЬ'),
+              value: '$distanceLabel $distanceUnit',
+              alignment: Alignment.centerRight,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              valueColor: AppColors.primary,
+            ),
           ),
         ],
       ),
@@ -1687,13 +1818,18 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             Icon(icon, color: fgColor, size: 24),
             const SizedBox(width: 8),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 0.2,
-                color: fgColor,
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 0.2,
+                    color: fgColor,
+                  ),
+                ),
               ),
             ),
           ],

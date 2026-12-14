@@ -219,6 +219,7 @@ class _BikeHealthScreenState extends State<BikeHealthScreen> {
                                   builder: (_) => NewMaintenanceEntryScreen(
                                     bikeId: bike.id,
                                     initialComponent: comp.shortName,
+                                    initialComponentId: comp.id,
                                   ),
                                 ),
                               );

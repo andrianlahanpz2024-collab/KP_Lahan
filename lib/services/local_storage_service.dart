@@ -46,6 +46,9 @@ class LocalStorageService {
   static const String _keyWearAlertLevels = 'bike_diary_wear_alert_levels';
   static const String _keyBikes = 'bike_diary_bikes_json';
   static const String _keyServiceLogs = 'bike_diary_service_logs_json';
+  static const String _keyPendingBikeIds = 'bike_diary_pending_bike_ids_json';
+  static const String _keyPendingServiceIds =
+      'bike_diary_pending_service_ids_json';
   static const String _keyTrips = 'bike_diary_trips_json';
   static const String _keyPendingTripIds = 'bike_diary_pending_trip_ids_json';
   static const String _keyPendingMediaQueue = 'bike_diary_pending_media_json';
@@ -188,6 +191,8 @@ class LocalStorageService {
     final prefs = await _ensurePrefs();
     await prefs.remove(_keyBikes);
     await prefs.remove(_keyServiceLogs);
+    await prefs.remove(_keyPendingBikeIds);
+    await prefs.remove(_keyPendingServiceIds);
   }
 
   // NOTIFICATIONS & WEAR ALERT DEDUPLICATION
@@ -245,8 +250,8 @@ class LocalStorageService {
     await prefs.setString(_keyTrips, encoded);
   }
 
-  List<String> getPendingTripIds() {
-    final raw = _prefs?.getString(_keyPendingTripIds);
+  List<String> _getStringIdQueue(String key) {
+    final raw = _prefs?.getString(key);
     if (raw == null || raw.isEmpty) return const [];
     try {
       final decoded = jsonDecode(raw);
@@ -257,21 +262,46 @@ class LocalStorageService {
     }
   }
 
-  Future<void> enqueuePendingTripId(String tripId) async {
-    if (tripId.trim().isEmpty) return;
+  Future<void> _enqueueStringId(String key, String id) async {
+    if (id.trim().isEmpty) return;
     final prefs = await _ensurePrefs();
-    final current = getPendingTripIds().toList();
-    if (!current.contains(tripId)) {
-      current.add(tripId);
-      await prefs.setString(_keyPendingTripIds, jsonEncode(current));
+    final current = _getStringIdQueue(key).toList();
+    if (!current.contains(id)) {
+      current.add(id);
+      await prefs.setString(key, jsonEncode(current));
     }
   }
 
-  Future<void> removePendingTripId(String tripId) async {
+  Future<void> _removeStringId(String key, String id) async {
     final prefs = await _ensurePrefs();
-    final current = getPendingTripIds().toList()..remove(tripId);
-    await prefs.setString(_keyPendingTripIds, jsonEncode(current));
+    final current = _getStringIdQueue(key).toList()..remove(id);
+    await prefs.setString(key, jsonEncode(current));
   }
+
+  List<String> getPendingBikeIds() => _getStringIdQueue(_keyPendingBikeIds);
+
+  Future<void> enqueuePendingBikeId(String bikeId) =>
+      _enqueueStringId(_keyPendingBikeIds, bikeId);
+
+  Future<void> removePendingBikeId(String bikeId) =>
+      _removeStringId(_keyPendingBikeIds, bikeId);
+
+  List<String> getPendingServiceIds() =>
+      _getStringIdQueue(_keyPendingServiceIds);
+
+  Future<void> enqueuePendingServiceId(String entryId) =>
+      _enqueueStringId(_keyPendingServiceIds, entryId);
+
+  Future<void> removePendingServiceId(String entryId) =>
+      _removeStringId(_keyPendingServiceIds, entryId);
+
+  List<String> getPendingTripIds() => _getStringIdQueue(_keyPendingTripIds);
+
+  Future<void> enqueuePendingTripId(String tripId) =>
+      _enqueueStringId(_keyPendingTripIds, tripId);
+
+  Future<void> removePendingTripId(String tripId) =>
+      _removeStringId(_keyPendingTripIds, tripId);
 
   List<PendingOfflineMedia> getPendingMediaQueue() {
     final raw = _prefs?.getString(_keyPendingMediaQueue);

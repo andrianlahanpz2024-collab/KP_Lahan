@@ -575,5 +575,59 @@ void main() {
         expect(find.textContaining('rider@example.com'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'NotificationsScreen renders critical alert footer actions without overflow on narrow screens',
+      (WidgetTester tester) async {
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(320, 740);
+
+        final notificationsRepo = _InMemoryNotificationsRepository();
+        final emailSender = _RecordingEmailSender()..shouldSucceed = false;
+        final profileProvider = ProfileProvider();
+        await profileProvider.setMaintenanceAlerts(true);
+        await profileProvider.setEmailNotifications(true);
+
+        final garageProvider = GarageProvider(
+          notificationsRepository: notificationsRepo,
+          localPushDispatcher: const NoopLocalPushDispatcher(),
+          wearEmailSender: emailSender,
+          userId: 'uid-narrow',
+          enableRealtimeSync: false,
+        );
+        garageProvider.syncNotificationSettings(
+          maintenanceAlerts: true,
+          emailNotifications: true,
+          recipientEmail: 'rider@example.com',
+          riderName: 'Alex Morgan',
+        );
+        await garageProvider.loadGarageData();
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            const NotificationsScreen(),
+            garageProvider: garageProvider,
+            profileProvider: profileProvider,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.text('Email not sent'), findsWidgets);
+        expect(find.text('Email preview'), findsWidgets);
+        expect(find.text('View Component'), findsWidgets);
+
+        await profileProvider.setLocaleCode('uk');
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Прочитати'), findsOneWidget);
+        expect(find.text('Текст листа'), findsWidgets);
+        expect(find.text('До деталі'), findsWidgets);
+      },
+    );
   });
 }

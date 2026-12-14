@@ -20,6 +20,7 @@ import 'package:lab_3/screens/auth/login_screen.dart';
 import 'package:lab_3/screens/auth/register_screen.dart';
 import 'package:lab_3/screens/diary/ride_diary_screen.dart';
 import 'package:lab_3/screens/diary/trip_details_screen.dart';
+import 'package:lab_3/screens/diary/trip_form_sheet.dart';
 import 'package:lab_3/screens/garage/add_bike_screen.dart';
 import 'package:lab_3/screens/garage/bike_health_screen.dart';
 import 'package:lab_3/screens/garage/component_service_limit_sheet.dart';
@@ -38,7 +39,11 @@ class _FakeLocationService implements LocationService {
   final Stream<LocationSample> positionStream;
   GpsPrecision? lastWatchPrecision;
   int? lastWatchDistanceFilterMeters;
+  BackgroundLocationConfig? lastBackgroundConfig;
+  final List<BackgroundLocationConfig?> watchBackgroundHistory = [];
   GpsPrecision? lastCurrentPrecision;
+  int getCurrentPositionCallCount = 0;
+  LocationSample? currentPositionOverride;
 
   _FakeLocationService({
     required this.initialPosition,
@@ -57,17 +62,21 @@ class _FakeLocationService implements LocationService {
   Future<LocationSample?> getCurrentPosition({
     GpsPrecision precision = GpsPrecision.highAccuracy,
   }) async {
+    getCurrentPositionCallCount += 1;
     lastCurrentPrecision = precision;
-    return initialPosition;
+    return currentPositionOverride ?? initialPosition;
   }
 
   @override
   Stream<LocationSample> watchPosition({
     int distanceFilterMeters = 2,
     GpsPrecision precision = GpsPrecision.highAccuracy,
+    BackgroundLocationConfig? backgroundConfig,
   }) {
     lastWatchDistanceFilterMeters = distanceFilterMeters;
     lastWatchPrecision = precision;
+    lastBackgroundConfig = backgroundConfig;
+    watchBackgroundHistory.add(backgroundConfig);
     return positionStream;
   }
 
@@ -1537,5 +1546,221 @@ void main() {
       find.text('Bike Diary · v1.0.0 · Production (prod)'),
       findsOneWidget,
     );
+  });
+
+  testWidgets(
+      'HomeScreen enables foreground background service and records curved route while paused',
+      (WidgetTester tester) async {
+    addTearDown(
+      () => tester.binding.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      ),
+    );
+    final locationController = StreamController<LocationSample>.broadcast();
+    addTearDown(locationController.close);
+
+    final t0 = DateTime(2026, 12, 14, 10, 0, 0);
+    final fakeLocationService = _FakeLocationService(
+      initialPosition: LocationSample(
+        latitude: 49.8397,
+        longitude: 24.0297,
+        accuracyMeters: 10.0,
+        timestamp: t0,
+      ),
+      positionStream: locationController.stream,
+    );
+
+    await tester.pumpWidget(
+      wrapWithProviders(HomeScreen(locationService: fakeLocationService)),
+    );
+    await tester.pumpAndSettle();
+
+    // Foreground idle stream must NOT start Android foreground service / wake lock.
+    expect(fakeLocationService.lastBackgroundConfig, isNull);
+    expect(fakeLocationService.watchBackgroundHistory.length, 1);
+
+    // Start tracking -> switches watchPosition into background foreground-service mode.
+    await tester.tap(find.text('Start Tracking'));
+    await tester.pump();
+    expect(fakeLocationService.lastBackgroundConfig, isNotNull);
+    expect(fakeLocationService.lastBackgroundConfig!.enableWakeLock, isTrue);
+    expect(
+      fakeLocationService.lastBackgroundConfig!.notificationTitle,
+      'Bike Diary — Recording Ride',
+    );
+    expect(fakeLocationService.watchBackgroundHistory.length, 2);
+
+    // Simulate minimizing the app during tracking and receiving curved GPS updates.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+
+    locationController.add(
+      LocationSample(
+        latitude: 49.8442,
+        longitude: 24.0297,
+        accuracyMeters: 8.0,
+        timestamp: t0.add(const Duration(minutes: 2)),
+      ),
+    );
+    locationController.add(
+      LocationSample(
+        latitude: 49.8442,
+        longitude: 24.0390,
+        accuracyMeters: 8.0,
+        timestamp: t0.add(const Duration(minutes: 4)),
+      ),
+    );
+    await tester.idle();
+
+    // Resume app -> requests fresh current position and renders full curved polyline.
+    fakeLocationService.currentPositionOverride = LocationSample(
+      latitude: 49.8480,
+      longitude: 24.0390,
+      accuracyMeters: 8.0,
+      timestamp: t0.add(const Duration(minutes: 5)),
+    );
+    final callsBeforeResume = fakeLocationService.getCurrentPositionCallCount;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(
+      fakeLocationService.getCurrentPositionCallCount,
+      greaterThan(callsBeforeResume),
+    );
+
+    final polylineLayer =
+        tester.widget<PolylineLayer>(find.byType(PolylineLayer));
+    expect(polylineLayer.polylines.first.points.length, 4);
+
+    // Stop tracking -> restores foreground-only watch stream and keeps all route points.
+    await tester.tap(find.text('Stop Tracking'));
+    await tester.pumpAndSettle();
+    expect(fakeLocationService.lastBackgroundConfig, isNull);
+    expect(fakeLocationService.watchBackgroundHistory.length, 3);
+
+    expect(find.text('Save Recorded Trip'), findsOneWidget);
+    await tester.enterText(find.byType(TextFormField).at(0), 'Background Lviv');
+    await tester.ensureVisible(find.text('Save Trip'));
+    await tester.tap(find.text('Save Trip'));
+    await tester.pumpAndSettle();
+
+    final savedTrip = BikeDiaryStore.instance.trips.first;
+    expect(savedTrip.title, 'Background Lviv');
+    expect(savedTrip.routePoints.length, 4);
+    expect(savedTrip.routePoints[1].lat, closeTo(49.8442, 0.0001));
+    expect(savedTrip.routePoints[2].lng, closeTo(24.0390, 0.0001));
+  });
+
+  testWidgets(
+      'HomeScreen live tracking banner shows current speed between elapsed time and distance',
+      (WidgetTester tester) async {
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(360, 800);
+
+    final locationController = StreamController<LocationSample>.broadcast();
+    addTearDown(locationController.close);
+
+    final t0 = DateTime(2026, 12, 14, 14, 0, 0);
+    final fakeLocationService = _FakeLocationService(
+      initialPosition: LocationSample(
+        latitude: 49.8397,
+        longitude: 24.0297,
+        accuracyMeters: 8.0,
+        timestamp: t0,
+      ),
+      positionStream: locationController.stream,
+    );
+    final profileProvider = ProfileProvider();
+
+    await tester.pumpWidget(
+      wrapWithProviders(
+        HomeScreen(locationService: fakeLocationService),
+        profileProvider: profileProvider,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Start Tracking'));
+    await tester.pump();
+
+    expect(find.text('ELAPSED TIME'), findsOneWidget);
+    expect(find.text('CURRENT SPEED'), findsOneWidget);
+    expect(find.text('DISTANCE'), findsOneWidget);
+    expect(find.text('0.0 km/h'), findsOneWidget);
+
+    final timeX = tester.getCenter(find.text('ELAPSED TIME')).dx;
+    final speedX = tester.getCenter(find.text('CURRENT SPEED')).dx;
+    final distanceX = tester.getCenter(find.text('DISTANCE')).dx;
+    expect(timeX, lessThan(speedX));
+    expect(speedX, lessThan(distanceX));
+
+    // Moving fix with 6.5 m/s -> 23.4 km/h
+    locationController.add(
+      LocationSample(
+        latitude: 49.8415,
+        longitude: 24.0297,
+        speedMps: 6.5,
+        accuracyMeters: 8.0,
+        timestamp: t0.add(const Duration(seconds: 20)),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('23.4 km/h'), findsOneWidget);
+
+    // Compact phone width (360dp) + Ukrainian localization renders without overflow
+    await profileProvider.setLocaleCode('uk');
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('ТРИВАЛІСТЬ'), findsOneWidget);
+    expect(find.text('ТЕПЕРІШНЯ ШВИДКІСТЬ'), findsOneWidget);
+    expect(find.text('ВІДСТАНЬ'), findsOneWidget);
+    expect(find.text('23.4 км/год'), findsOneWidget);
+
+    // Imperial converts speed to mph
+    await profileProvider.setUnitSystem(MeasurementUnitSystem.imperial);
+    await tester.pumpAndSettle();
+    expect(find.text('14.5 mph'), findsOneWidget);
+  });
+
+  testWidgets(
+      'TripFormSheet renders Ukrainian recorded trip header and labels without overflow on narrow screens',
+      (WidgetTester tester) async {
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(320, 740);
+
+    final profileProvider = ProfileProvider();
+    await profileProvider.setLocaleCode('uk');
+    await profileProvider.setUnitSystem(MeasurementUnitSystem.metricMeters);
+
+    await tester.pumpWidget(
+      wrapWithProviders(
+        const Scaffold(
+          body: TripFormSheet(
+            initialBikeName: 'bike 1',
+            initialLocation: '49.8391, 24.0195',
+            initialDurationMinutes: 0,
+            initialDistanceKm: 0.0,
+            initialAvgSpeedKmh: 0.0,
+            initialMaxSpeedKmh: 0.0,
+            initialElevationGainM: 0,
+            recordedDurationLabel: '00:00',
+          ),
+        ),
+        profileProvider: profileProvider,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Зберегти записану поїздку'), findsOneWidget);
+    expect(find.text('Записаний час: 00:00'), findsOneWidget);
+    expect(find.text('СЕР. ШВИДКІСТЬ (КМ/ГОД)'), findsOneWidget);
   });
 }

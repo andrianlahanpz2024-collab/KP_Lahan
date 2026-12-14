@@ -640,6 +640,49 @@ class BikeDiaryStore extends ChangeNotifier {
     return null;
   }
 
+  /// Детермінований пошук компонента велосипеда за ID або точним збігом назви.
+  static BikeComponent? resolveComponentInBike(
+    BikeModel? bike, {
+    String? componentId,
+    required String componentShortName,
+  }) {
+    if (bike == null) return null;
+    if (componentId != null && componentId.isNotEmpty) {
+      for (final c in bike.components) {
+        if (c.id == componentId) return c;
+      }
+    }
+    final query = componentShortName.trim().toLowerCase();
+    if (query.isEmpty) return null;
+    for (final c in bike.components) {
+      if (c.shortName.trim().toLowerCase() == query) return c;
+    }
+    for (final c in bike.components) {
+      if (c.name.trim().toLowerCase() == query) return c;
+    }
+    // Для довгих назв дозволяємо підрядковий фолбек, але не для коротких ("a") чи "Other".
+    if (query != 'other' && query.length >= 3) {
+      for (final c in bike.components) {
+        if (c.name.toLowerCase().contains(query)) return c;
+      }
+    }
+    return null;
+  }
+
+  BikeComponent? findComponent(
+    String bikeId, {
+    String? componentId,
+    required String componentShortName,
+  }) {
+    final bikeIndex = _bikes.indexWhere((b) => b.id == bikeId);
+    if (bikeIndex == -1) return null;
+    return resolveComponentInBike(
+      _bikes[bikeIndex],
+      componentId: componentId,
+      componentShortName: componentShortName,
+    );
+  }
+
   void insertServiceEntry(ServiceEntry entry) {
     final index = _serviceEntries.indexWhere((e) => e.id == entry.id);
     if (index == -1) {
@@ -648,7 +691,11 @@ class BikeDiaryStore extends ChangeNotifier {
       _serviceEntries[index] = entry;
     }
     if (entry.resetCounter) {
-      _resetComponentUsage(entry.bikeId, entry.componentShortName);
+      _resetComponentUsage(
+        entry.bikeId,
+        entry.componentShortName,
+        componentId: entry.componentId,
+      );
     }
     notifyListeners();
   }
@@ -656,6 +703,7 @@ class BikeDiaryStore extends ChangeNotifier {
   ServiceEntry addServiceEntry({
     required String bikeId,
     required String componentShortName,
+    String? componentId,
     required String workType,
     required double cost,
     required String notes,
@@ -664,13 +712,15 @@ class BikeDiaryStore extends ChangeNotifier {
   }) {
     final category = _mapWorkTypeToCategory(workType);
     final bike = getBikeById(bikeId);
-    final matchedComp = bike?.components
-        .where((c) => c.shortName.toLowerCase() == componentShortName.toLowerCase())
-        .firstOrNull;
+    final matchedComp = resolveComponentInBike(
+      bike,
+      componentId: componentId,
+      componentShortName: componentShortName,
+    );
     final entry = ServiceEntry(
       id: 'srv-${DateTime.now().microsecondsSinceEpoch}',
       bikeId: bikeId,
-      componentId: matchedComp?.id ?? '',
+      componentId: matchedComp?.id ?? (componentId ?? ''),
       title: '$componentShortName $workType',
       componentShortName: componentShortName,
       workType: workType,
@@ -691,6 +741,7 @@ class BikeDiaryStore extends ChangeNotifier {
   void updateServiceEntry({
     required String entryId,
     required String componentShortName,
+    String? componentId,
     required String workType,
     required double cost,
     required String notes,
@@ -700,7 +751,13 @@ class BikeDiaryStore extends ChangeNotifier {
     if (index == -1) return;
 
     final existing = _serviceEntries[index];
+    final effectiveCompId = componentId ??
+        (existing.componentShortName.toLowerCase() ==
+                componentShortName.toLowerCase()
+            ? existing.componentId
+            : '');
     _serviceEntries[index] = existing.copyWith(
+      componentId: effectiveCompId,
       title: '$componentShortName $workType',
       componentShortName: componentShortName,
       workType: workType,
@@ -711,7 +768,11 @@ class BikeDiaryStore extends ChangeNotifier {
     );
 
     if (resetWearCounter) {
-      _resetComponentUsage(existing.bikeId, componentShortName);
+      _resetComponentUsage(
+        existing.bikeId,
+        componentShortName,
+        componentId: effectiveCompId,
+      );
     }
     notifyListeners();
   }
@@ -721,14 +782,25 @@ class BikeDiaryStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _resetComponentUsage(String bikeId, String componentShortName) {
+  void _resetComponentUsage(
+    String bikeId,
+    String componentShortName, {
+    String? componentId,
+  }) {
     final bikeIndex = _bikes.indexWhere((b) => b.id == bikeId);
     if (bikeIndex == -1) return;
 
+    final target = resolveComponentInBike(
+      _bikes[bikeIndex],
+      componentId: componentId,
+      componentShortName: componentShortName,
+    );
+    if (target == null) return;
+
+    final now = DateTime.now();
     final updated = _bikes[bikeIndex].components.map((c) {
-      if (c.shortName.toLowerCase() == componentShortName.toLowerCase() ||
-          c.name.toLowerCase().contains(componentShortName.toLowerCase())) {
-        return c.copyWith(currentUsage: 0);
+      if (c.id == target.id) {
+        return c.copyWith(currentUsage: 0, updatedAt: now);
       }
       return c;
     }).toList();

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -16,10 +17,12 @@ import 'package:lab_3/repositories/storage_repository.dart';
 import 'package:lab_3/repositories/trips_repository.dart';
 import 'package:lab_3/repositories/user_profile_repository.dart';
 import 'package:lab_3/screens/diary/ride_diary_screen.dart';
+import 'package:lab_3/screens/garage/bike_health_screen.dart';
 import 'package:lab_3/screens/garage/garage_screen.dart';
 import 'package:lab_3/screens/home/home_screen.dart';
 import 'package:lab_3/screens/home/marker_form_sheet.dart';
 import 'package:lab_3/services/local_storage_service.dart';
+import 'package:lab_3/services/offline_media_service.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -27,6 +30,7 @@ class _FakeBikesRepository implements BikesRepository {
   List<BikeModel> bikesToReturn;
   bool shouldThrow;
   bool shouldThrowOnWrite = false;
+  final bool persistState;
   int getBikesCalls = 0;
   final List<BikeModel> addedBikes = [];
   final List<BikeModel> updatedBikes = [];
@@ -36,23 +40,27 @@ class _FakeBikesRepository implements BikesRepository {
   _FakeBikesRepository({
     required this.bikesToReturn,
     this.shouldThrow = false,
+    this.persistState = false,
   });
 
   @override
   Future<List<BikeModel>> getBikes(String userId) async {
     getBikesCalls++;
     if (shouldThrow) throw Exception('Network error');
-    return bikesToReturn;
+    return List<BikeModel>.from(bikesToReturn);
   }
 
   @override
   Stream<List<BikeModel>> watchBikes(String userId) =>
-      Stream.value(bikesToReturn);
+      Stream.value(List<BikeModel>.from(bikesToReturn));
 
   @override
   Future<BikeModel> addBike(String userId, BikeModel bike) async {
     if (shouldThrowOnWrite) throw Exception('Write denied');
     addedBikes.add(bike);
+    if (persistState) {
+      bikesToReturn = [...bikesToReturn, bike];
+    }
     return bike;
   }
 
@@ -60,6 +68,13 @@ class _FakeBikesRepository implements BikesRepository {
   Future<void> updateBike(String userId, BikeModel bike) async {
     if (shouldThrowOnWrite) throw Exception('Update denied');
     updatedBikes.add(bike);
+    if (persistState) {
+      bikesToReturn = bikesToReturn.map((existing) {
+        if (existing.id != bike.id) return existing;
+        // Симулюємо Firestore: updateBike оновлює поля документа велосипеда, не чіпаючи підколекцію components.
+        return bike.copyWith(components: existing.components);
+      }).toList();
+    }
   }
 
   @override
@@ -92,6 +107,15 @@ class _FakeBikesRepository implements BikesRepository {
     updatedComponents
       ..clear()
       ..addAll(components);
+    if (persistState) {
+      bikesToReturn = bikesToReturn
+          .map(
+            (b) => b.id == bikeId
+                ? b.copyWith(components: List<BikeComponent>.from(components))
+                : b,
+          )
+          .toList();
+    }
   }
 
   @override
@@ -101,6 +125,15 @@ class _FakeBikesRepository implements BikesRepository {
     BikeComponent component,
   ) async {
     updatedComponents.add(component);
+    if (persistState) {
+      bikesToReturn = bikesToReturn.map((b) {
+        if (b.id != bikeId) return b;
+        final next = b.components
+            .map((c) => c.id == component.id ? component : c)
+            .toList();
+        return b.copyWith(components: next);
+      }).toList();
+    }
   }
 
   @override
@@ -113,11 +146,13 @@ class _FakeBikesRepository implements BikesRepository {
 
 class _FakeServiceEntriesRepository implements ServiceEntriesRepository {
   List<ServiceEntry> entriesToReturn;
+  final bool persistState;
   final List<ServiceEntry> addedEntries = [];
   final List<String> deletedEntryIds = [];
 
   _FakeServiceEntriesRepository({
     required this.entriesToReturn,
+    this.persistState = false,
   });
 
   @override
@@ -141,6 +176,9 @@ class _FakeServiceEntriesRepository implements ServiceEntriesRepository {
     ServiceEntry entry,
   ) async {
     addedEntries.add(entry);
+    if (persistState) {
+      entriesToReturn = [entry, ...entriesToReturn];
+    }
     return entry;
   }
 
@@ -925,5 +963,306 @@ void main() {
     final deleted = await storageProvider.deleteFileByUrl(bikeUrl!);
     expect(deleted, isTrue);
     expect(storageRepo.deletedUrls, [bikeUrl]);
+  });
+
+  testWidgets(
+      'Resetting short custom component "a" resets only "a" (not Drive Chain) and persists across restart',
+      (WidgetTester tester) async {
+    const initialBike = BikeModel(
+      id: 'bike-1',
+      userId: 'uid-42',
+      brand: 'bike',
+      model: '1',
+      category: 'MTB',
+      typeLabel: 'Hardtail MTB',
+      year: 2026,
+      colorName: 'Black',
+      weightKg: 13.0,
+      mileageKm: 77.02,
+      isActive: true,
+      description: 'Test bike',
+      components: [
+        BikeComponent(
+          id: 'comp-chain',
+          bikeId: 'bike-1',
+          name: 'Drive Chain',
+          shortName: 'Chain',
+          icon: Icons.link_rounded,
+          currentUsage: 77.02,
+          limit: 2000,
+          defaultLimit: 2000,
+        ),
+        BikeComponent(
+          id: 'comp-pads',
+          bikeId: 'bike-1',
+          name: 'Brake Pads',
+          shortName: 'Brake Pads',
+          icon: Icons.album_outlined,
+          currentUsage: 77.02,
+          limit: 1500,
+          defaultLimit: 1500,
+        ),
+        BikeComponent(
+          id: 'comp-cassette',
+          bikeId: 'bike-1',
+          name: 'Cassette',
+          shortName: 'Cassette',
+          icon: Icons.settings_outlined,
+          currentUsage: 39.88,
+          limit: 4000,
+          defaultLimit: 4000,
+        ),
+        BikeComponent(
+          id: 'comp-a',
+          bikeId: 'bike-1',
+          name: 'a',
+          shortName: 'a',
+          icon: Icons.build_circle_outlined,
+          currentUsage: 76.02,
+          limit: 0.1,
+          defaultLimit: 0.1,
+          isCustom: true,
+        ),
+      ],
+    );
+
+    final bikesRepo = _FakeBikesRepository(
+      bikesToReturn: const [initialBike],
+      persistState: true,
+    );
+    final serviceRepo = _FakeServiceEntriesRepository(
+      entriesToReturn: const [],
+      persistState: true,
+    );
+    final garageProvider = GarageProvider(
+      bikesRepository: bikesRepo,
+      serviceEntriesRepository: serviceRepo,
+      userId: 'uid-42',
+      enableRealtimeSync: false,
+    );
+    await garageProvider.loadGarageData();
+
+    final profileProvider = ProfileProvider();
+    await profileProvider.setUnitSystem(MeasurementUnitSystem.metricMeters);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>(create: (_) => AuthProvider()),
+          ChangeNotifierProvider<ProfileProvider>.value(value: profileProvider),
+          ChangeNotifierProvider<GarageProvider>.value(value: garageProvider),
+        ],
+        child: const MaterialApp(home: BikeHealthScreen(bikeId: 'bike-1')),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Scroll down to component "a" and tap its Reset button
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -500));
+    await tester.pumpAndSettle();
+    expect(find.text('a'), findsOneWidget);
+
+    final resetButtons = find.text('Reset');
+    expect(resetButtons, findsAtLeastNWidgets(2));
+    await tester.ensureVisible(resetButtons.last);
+    await tester.tap(resetButtons.last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('New Maintenance Entry'), findsOneWidget);
+    await tester.ensureVisible(find.text('Save & Reset Wear'));
+    await tester.tap(find.text('Save & Reset Wear'));
+    await tester.pumpAndSettle();
+
+    // Only "a" must be reset to 0 in Firestore and store; Drive Chain & others stay unchanged.
+    expect(bikesRepo.updatedComponents.single.id, 'comp-a');
+    expect(bikesRepo.updatedComponents.single.currentUsage, 0.0);
+
+    final bikeAfterReset = garageProvider.getBikeById('bike-1')!;
+    expect(
+      bikeAfterReset.components.firstWhere((c) => c.id == 'comp-chain').currentUsage,
+      closeTo(77.02, 0.001),
+    );
+    expect(
+      bikeAfterReset.components.firstWhere((c) => c.id == 'comp-pads').currentUsage,
+      closeTo(77.02, 0.001),
+    );
+    expect(
+      bikeAfterReset.components.firstWhere((c) => c.id == 'comp-cassette').currentUsage,
+      closeTo(39.88, 0.001),
+    );
+    expect(
+      bikeAfterReset.components.firstWhere((c) => c.id == 'comp-a').currentUsage,
+      0.0,
+    );
+
+    // Simulate full app restart with a brand new GarageProvider reading from repository & prefs
+    final restartedProvider = GarageProvider(
+      bikesRepository: bikesRepo,
+      serviceEntriesRepository: serviceRepo,
+      userId: 'uid-42',
+      enableRealtimeSync: false,
+    );
+    await restartedProvider.loadGarageData();
+    final restartedBike = restartedProvider.getBikeById('bike-1')!;
+    expect(
+      restartedBike.components.firstWhere((c) => c.id == 'comp-a').currentUsage,
+      0.0,
+    );
+    expect(
+      restartedBike.components.firstWhere((c) => c.id == 'comp-chain').currentUsage,
+      closeTo(77.02, 0.001),
+    );
+  });
+
+  test(
+      'Two rides apply identical meters to all tracked components, refresh notifies listeners, and offline changes survive restart',
+      () async {
+    const initialBike = BikeModel(
+      id: 'bike-1',
+      userId: 'uid-42',
+      brand: 'bike',
+      model: '1',
+      category: 'MTB',
+      typeLabel: 'Hardtail MTB',
+      year: 2026,
+      colorName: 'Black',
+      weightKg: 13.0,
+      mileageKm: 0.0,
+      isActive: true,
+      description: 'Test bike',
+      components: [
+        BikeComponent(
+          id: 'comp-chain',
+          bikeId: 'bike-1',
+          name: 'Drive Chain',
+          shortName: 'Chain',
+          icon: Icons.link_rounded,
+          currentUsage: 0.0,
+          limit: 2000,
+          defaultLimit: 2000,
+        ),
+        BikeComponent(
+          id: 'comp-pads',
+          bikeId: 'bike-1',
+          name: 'Brake Pads',
+          shortName: 'Brake Pads',
+          icon: Icons.album_outlined,
+          currentUsage: 0.0,
+          limit: 1500,
+          defaultLimit: 1500,
+        ),
+        BikeComponent(
+          id: 'comp-cassette',
+          bikeId: 'bike-1',
+          name: 'Cassette',
+          shortName: 'Cassette',
+          icon: Icons.settings_outlined,
+          currentUsage: 0.0,
+          limit: 4000,
+          defaultLimit: 4000,
+        ),
+        BikeComponent(
+          id: 'comp-a',
+          bikeId: 'bike-1',
+          name: 'a',
+          shortName: 'a',
+          icon: Icons.build_circle_outlined,
+          currentUsage: 0.0,
+          limit: 0.1,
+          defaultLimit: 0.1,
+          isCustom: true,
+        ),
+      ],
+    );
+
+    final bikesRepo = _FakeBikesRepository(
+      bikesToReturn: const [initialBike],
+      persistState: true,
+    );
+    final serviceRepo = _FakeServiceEntriesRepository(
+      entriesToReturn: const [],
+      persistState: true,
+    );
+
+    var isOnline = true;
+    final provider = GarageProvider(
+      bikesRepository: bikesRepo,
+      serviceEntriesRepository: serviceRepo,
+      offlineMediaService: OfflineMediaService(
+        connectivityCheck: () async => isOnline,
+      ),
+      userId: 'uid-42',
+      enableRealtimeSync: false,
+    );
+    await provider.loadGarageData();
+
+    // Two consecutive rides online -> every tracked km component advances equally (37.1 km)
+    await provider.applyTripDistance(bikeId: 'bike-1', distanceDeltaKm: 12.5);
+    await provider.applyTripDistance(bikeId: 'bike-1', distanceDeltaKm: 24.6);
+
+    for (final c in provider.getBikeById('bike-1')!.components) {
+      expect(c.currentUsage, closeTo(37.1, 0.001));
+    }
+    for (final c in bikesRepo.bikesToReturn.single.components) {
+      expect(c.currentUsage, closeTo(37.1, 0.001));
+    }
+
+    // Pull-to-refresh notifies listeners on success
+    var notifyCount = 0;
+    provider.addListener(() => notifyCount++);
+    await provider.refreshBikeComponents('bike-1');
+    expect(notifyCount, greaterThanOrEqualTo(1));
+
+    // Offline ride (+5.0 km) + offline reset of "a" must survive app restart and sync once online
+    isOnline = false;
+    await provider.applyTripDistance(bikeId: 'bike-1', distanceDeltaKm: 5.0);
+    await provider.addServiceLog(
+      bikeId: 'bike-1',
+      componentId: 'comp-a',
+      componentShortName: 'a',
+      workType: 'Part Replacement',
+      cost: 0,
+      notes: 'Offline reset of a',
+      resetWearCounter: true,
+    );
+    expect(provider.hasPendingGarageSync, isTrue);
+
+    // App restarts while still offline -> pending local state is NOT overwritten by old repo snapshot
+    final offlineRestart = GarageProvider(
+      bikesRepository: bikesRepo,
+      serviceEntriesRepository: serviceRepo,
+      offlineMediaService: OfflineMediaService(
+        connectivityCheck: () async => isOnline,
+      ),
+      userId: 'uid-42',
+      enableRealtimeSync: false,
+    );
+    await offlineRestart.loadGarageData();
+    final offlineBike = offlineRestart.getBikeById('bike-1')!;
+    expect(
+      offlineBike.components.firstWhere((c) => c.id == 'comp-chain').currentUsage,
+      closeTo(42.1, 0.001),
+    );
+    expect(
+      offlineBike.components.firstWhere((c) => c.id == 'comp-a').currentUsage,
+      0.0,
+    );
+
+    // Device reconnects -> loadGarageData flushes pending queue cleanly into repository
+    isOnline = true;
+    await offlineRestart.loadGarageData();
+    expect(offlineRestart.hasPendingGarageSync, isFalse);
+    expect(
+      bikesRepo.bikesToReturn.single.components
+          .firstWhere((c) => c.id == 'comp-chain')
+          .currentUsage,
+      closeTo(42.1, 0.001),
+    );
+    expect(
+      bikesRepo.bikesToReturn.single.components
+          .firstWhere((c) => c.id == 'comp-a')
+          .currentUsage,
+      0.0,
+    );
   });
 }

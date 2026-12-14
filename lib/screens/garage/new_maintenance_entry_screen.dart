@@ -7,17 +7,20 @@ import '../../core/widgets/sync_error_banner.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/bike_diary_models.dart';
 import '../../providers/garage_provider.dart';
+import '../../repositories/bike_diary_store.dart';
 
 /// Екран створення та редагування запису обслуговування (список компонентів та вибір виду робіт)
 class NewMaintenanceEntryScreen extends StatefulWidget {
   final String? bikeId;
   final String? initialComponent;
+  final String? initialComponentId;
   final ServiceEntry? existingEntry;
 
   const NewMaintenanceEntryScreen({
     super.key,
     this.bikeId,
     this.initialComponent,
+    this.initialComponentId,
     this.existingEntry,
   });
 
@@ -35,6 +38,7 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
   late String _bikeId;
   late String _bikeName;
   late String _selectedComponent;
+  String? _selectedComponentId;
   late String _selectedWorkType;
   late String _dateLabel;
   late bool _resetCounter;
@@ -71,6 +75,12 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
     final existing = widget.existingEntry;
     if (existing != null) {
       _selectedComponent = existing.componentShortName;
+      _selectedComponentId = existing.componentId.isNotEmpty
+          ? existing.componentId
+          : BikeDiaryStore.resolveComponentInBike(
+              bike,
+              componentShortName: existing.componentShortName,
+            )?.id;
       if (_standardWorkTypes.contains(existing.workType)) {
         _selectedWorkType = existing.workType;
         _customWorkTypeController = TextEditingController();
@@ -87,6 +97,14 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
       _notesController = TextEditingController(text: existing.notes);
     } else {
       _selectedComponent = widget.initialComponent ?? 'Chain';
+      _selectedComponentId =
+          (widget.initialComponentId != null &&
+                  widget.initialComponentId!.isNotEmpty)
+              ? widget.initialComponentId
+              : BikeDiaryStore.resolveComponentInBike(
+                  bike,
+                  componentShortName: _selectedComponent,
+                )?.id;
       _selectedWorkType = _standardWorkTypes.first;
       _customWorkTypeController = TextEditingController();
       _dateLabel = _formatDateLabel(DateTime.now());
@@ -170,8 +188,13 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
       selectedValue: _selectedComponent,
     );
     if (chosen != null && mounted) {
+      final bike = context.read<GarageProvider>().getBikeById(_bikeId);
       setState(() {
         _selectedComponent = chosen;
+        _selectedComponentId = BikeDiaryStore.resolveComponentInBike(
+          bike,
+          componentShortName: chosen,
+        )?.id;
       });
     }
   }
@@ -230,6 +253,7 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
       ok = await provider.updateServiceLog(
         entryId: widget.existingEntry!.id,
         componentShortName: _selectedComponent,
+        componentId: _selectedComponentId,
         workType: resolvedWorkType,
         cost: cost,
         notes: _notesController.text,
@@ -239,6 +263,7 @@ class _NewMaintenanceEntryScreenState extends State<NewMaintenanceEntryScreen> {
       ok = await provider.addServiceLog(
         bikeId: _bikeId,
         componentShortName: _selectedComponent,
+        componentId: _selectedComponentId,
         workType: resolvedWorkType,
         cost: cost,
         notes: _notesController.text,

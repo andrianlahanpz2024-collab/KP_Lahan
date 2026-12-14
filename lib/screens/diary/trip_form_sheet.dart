@@ -427,29 +427,38 @@ class _TripFormSheetState extends State<TripFormSheet> {
               ),
               const SizedBox(height: 16),
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  Text(
-                    _isEditing
-                        ? l10n.tr('Edit Trip', 'Редагувати поїздку')
-                        : (widget.recordedDurationLabel != null
-                            ? l10n.tr(
-                                'Save Recorded Trip',
-                                'Зберегти записану поїздку',
-                              )
-                            : l10n.tr('Log New Trip', 'Нова поїздка')),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 21,
-                      fontWeight: FontWeight.bold,
+                  Expanded(
+                    child: Text(
+                      _isEditing
+                          ? l10n.tr('Edit Trip', 'Редагувати поїздку')
+                          : (widget.recordedDurationLabel != null
+                              ? l10n.tr(
+                                  'Save Recorded Trip',
+                                  'Зберегти записану поїздку',
+                                )
+                              : l10n.tr('Log New Trip', 'Нова поїздка')),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
+                  const SizedBox(width: 10),
                   GestureDetector(
                     onTap: () => Navigator.of(context).pop(),
-                    child: const Icon(
-                      Icons.close_rounded,
-                      color: Colors.white,
-                      size: 24,
+                    behavior: HitTestBehavior.opaque,
+                    child: const Padding(
+                      padding: EdgeInsets.all(4),
+                      child: Icon(
+                        Icons.close_rounded,
+                        color: Colors.white,
+                        size: 24,
+                      ),
                     ),
                   ),
                 ],
@@ -475,15 +484,17 @@ class _TripFormSheetState extends State<TripFormSheet> {
                         size: 15,
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        l10n.tr(
-                          'Recorded time: ${widget.recordedDurationLabel}',
-                          'Записаний час: ${widget.recordedDurationLabel}',
-                        ),
-                        style: const TextStyle(
-                          color: AppColors.primary,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
+                      Flexible(
+                        child: Text(
+                          l10n.tr(
+                            'Recorded time: ${widget.recordedDurationLabel}',
+                            'Записаний час: ${widget.recordedDurationLabel}',
+                          ),
+                          style: const TextStyle(
+                            color: AppColors.primary,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ],
@@ -570,29 +581,33 @@ class _TripFormSheetState extends State<TripFormSheet> {
                     border: Border.all(color: const Color(0xFF242D26)),
                   ),
                   child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            l10n.tr('BICYCLE', 'ВЕЛОСИПЕД'),
-                            style: const TextStyle(
-                              color: AppColors.textSecondary,
-                              fontSize: 10.5,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              l10n.tr('BICYCLE', 'ВЕЛОСИПЕД'),
+                              style: const TextStyle(
+                                color: AppColors.textSecondary,
+                                fontSize: 10.5,
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            l10n.bikeDisplayLabel(_selectedBikeName),
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w500,
+                            const SizedBox(height: 3),
+                            Text(
+                              l10n.bikeDisplayLabel(_selectedBikeName),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w500,
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       const Icon(
                         Icons.keyboard_arrow_down_rounded,
                         color: AppColors.textSecondary,
@@ -706,16 +721,19 @@ class _TripFormSheetState extends State<TripFormSheet> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                l10n.tr('PHOTOS & VIDEOS', 'ФОТО ТА ВІДЕО'),
-                style: const TextStyle(
-                  color: AppColors.textSecondary,
-                  fontSize: 10.5,
-                  letterSpacing: 0.4,
+              Expanded(
+                child: Text(
+                  l10n.tr('PHOTOS & VIDEOS', 'ФОТО ТА ВІДЕО'),
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 10.5,
+                    letterSpacing: 0.4,
+                  ),
                 ),
               ),
+              const SizedBox(width: 8),
               InkWell(
                 onTap: isUploading ? null : _pickAndUploadMedia,
                 borderRadius: BorderRadius.circular(8),
@@ -845,22 +863,27 @@ class _TripFormSheetState extends State<TripFormSheet> {
           Row(
             children: [
               Expanded(
-                child: Text(
-                  label,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AppColors.textSecondary,
-                    fontSize: 10.5,
-                    letterSpacing: 0.4,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    label,
+                    style: const TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 10.5,
+                      letterSpacing: 0.4,
+                    ),
                   ),
                 ),
               ),
-              if (readOnly)
+              if (readOnly) ...[
+                const SizedBox(width: 4),
                 const Icon(
                   Icons.lock_outline_rounded,
                   color: AppColors.textMuted,
                   size: 13,
                 ),
+              ],
             ],
           ),
           const SizedBox(height: 4),

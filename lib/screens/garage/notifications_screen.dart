@@ -233,6 +233,8 @@ class NotificationsScreen extends StatelessWidget {
                                     'Wear Alerts & Log',
                                     'Сповіщення та журнал',
                                   ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
                                     color: AppColors.textPrimary,
                                     fontSize: 20,
@@ -244,6 +246,8 @@ class NotificationsScreen extends StatelessWidget {
                                     'Push reminders & email dispatch log',
                                     'Push-нагадування та статус email-розсилки',
                                   ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
                                     color: AppColors.textSecondary,
                                     fontSize: 12,
@@ -288,6 +292,9 @@ class NotificationsScreen extends StatelessWidget {
                                   'Check Wear & Send Email',
                                   'Перевірити знос / надіслати email',
                                 ),
+                                maxLines: 2,
+                                textAlign: TextAlign.center,
+                                overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 12.5,
@@ -458,87 +465,126 @@ class NotificationsScreen extends StatelessWidget {
                                             ),
                                           ),
                                           const SizedBox(height: 10),
-                                          Row(
-                                            children: [
-                                              Container(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                  horizontal: 9,
-                                                  vertical: 4,
-                                                ),
-                                                decoration: BoxDecoration(
-                                                  color: notif.emailSent
-                                                      ? const Color(0xFF193822)
-                                                      : const Color(0xFF1D241E),
-                                                  borderRadius:
-                                                      BorderRadius.circular(10),
-                                                ),
-                                                child: Text(
-                                                  notif.emailSent
-                                                      ? l10n.tr(
-                                                          'Email sent',
-                                                          'Email надіслано',
-                                                        )
-                                                      : (isCritical
-                                                          ? l10n.tr(
-                                                              'Email not sent',
-                                                              'Email не надіслано',
-                                                            )
-                                                          : l10n.tr(
-                                                              'Push alert',
-                                                              'Push-сповіщення',
-                                                            )),
-                                                  style: TextStyle(
-                                                    color: notif.emailSent
-                                                        ? AppColors.primary
-                                                        : AppColors
-                                                            .textSecondary,
-                                                    fontSize: 10.5,
-                                                    fontWeight: FontWeight.w600,
+                                          SizedBox(
+                                            width: double.infinity,
+                                            child: Wrap(
+                                              alignment:
+                                                  WrapAlignment.spaceBetween,
+                                              crossAxisAlignment:
+                                                  WrapCrossAlignment.center,
+                                              spacing: 8,
+                                              runSpacing: 6,
+                                              children: [
+                                                Container(
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                    horizontal: 9,
+                                                    vertical: 4,
                                                   ),
-                                                ),
-                                              ),
-                                              const Spacer(),
-                                              if (isCritical)
-                                                TextButton(
-                                                  onPressed: () =>
-                                                      _showEmailPreviewDialog(
-                                                    context,
-                                                    provider,
-                                                    notif,
+                                                  decoration: BoxDecoration(
+                                                    color: notif.emailSent
+                                                        ? const Color(0xFF193822)
+                                                        : const Color(0xFF1D241E),
+                                                    borderRadius:
+                                                        BorderRadius.circular(10),
                                                   ),
                                                   child: Text(
-                                                    l10n.tr(
-                                                      'Email preview',
-                                                      'Текст листа',
+                                                    notif.emailSent
+                                                        ? l10n.tr(
+                                                            'Email sent',
+                                                            'Email надіслано',
+                                                          )
+                                                        : (isCritical
+                                                            ? l10n.tr(
+                                                                'Email not sent',
+                                                                'Email не надіслано',
+                                                              )
+                                                            : l10n.tr(
+                                                                'Push alert',
+                                                                'Push-сповіщення',
+                                                              )),
+                                                    style: TextStyle(
+                                                      color: notif.emailSent
+                                                          ? AppColors.primary
+                                                          : AppColors
+                                                              .textSecondary,
+                                                      fontSize: 10.5,
+                                                      fontWeight: FontWeight.w600,
                                                     ),
-                                                    style: const TextStyle(
-                                                      color: AppColors
-                                                          .textSecondary,
-                                                      fontSize: 12,
+                                                  ),
+                                                ),
+                                                Wrap(
+                                                  crossAxisAlignment:
+                                                      WrapCrossAlignment.center,
+                                                  spacing: 6,
+                                                  runSpacing: 4,
+                                                  children: [
+                                                    if (isCritical)
+                                                      TextButton(
+                                                        onPressed: () =>
+                                                            _showEmailPreviewDialog(
+                                                          context,
+                                                          provider,
+                                                          notif,
+                                                        ),
+                                                        style: TextButton.styleFrom(
+                                                          padding:
+                                                              const EdgeInsets.symmetric(
+                                                            horizontal: 8,
+                                                            vertical: 4,
+                                                          ),
+                                                          minimumSize: Size.zero,
+                                                          tapTargetSize:
+                                                              MaterialTapTargetSize
+                                                                  .shrinkWrap,
+                                                        ),
+                                                        child: Text(
+                                                          l10n.tr(
+                                                            'Email preview',
+                                                            'Текст листа',
+                                                          ),
+                                                          style: const TextStyle(
+                                                            color: AppColors
+                                                                .textSecondary,
+                                                            fontSize: 12,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    TextButton(
+                                                      onPressed: () =>
+                                                          _openTargetComponent(
+                                                        context,
+                                                        provider,
+                                                        notif,
+                                                      ),
+                                                      style: TextButton.styleFrom(
+                                                        padding:
+                                                            const EdgeInsets.symmetric(
+                                                          horizontal: 8,
+                                                          vertical: 4,
+                                                        ),
+                                                        minimumSize: Size.zero,
+                                                        tapTargetSize:
+                                                            MaterialTapTargetSize
+                                                                .shrinkWrap,
+                                                      ),
+                                                      child: Text(
+                                                        l10n.tr(
+                                                          'View Component',
+                                                          'До деталі',
+                                                        ),
+                                                        style: const TextStyle(
+                                                          color: AppColors.primary,
+                                                          fontSize: 12,
+                                                          fontWeight:
+                                                              FontWeight.bold,
+                                                        ),
+                                                      ),
                                                     ),
-                                                  ),
+                                                  ],
                                                 ),
-                                              TextButton(
-                                                onPressed: () =>
-                                                    _openTargetComponent(
-                                                  context,
-                                                  provider,
-                                                  notif,
-                                                ),
-                                                child: Text(
-                                                  l10n.tr(
-                                                    'View Component',
-                                                    'До деталі',
-                                                  ),
-                                                  style: const TextStyle(
-                                                    color: AppColors.primary,
-                                                    fontSize: 12,
-                                                    fontWeight: FontWeight.bold,
-                                                  ),
-                                                ),
-                                              ),
-                                            ],
+                                              ],
+                                            ),
                                           ),
                                         ],
                                       ),

@@ -58,10 +58,12 @@ class RideMetricsTracker {
   bool _isActive = false;
   int _elapsedSeconds = 0;
   double _distanceMeters = 0.0;
+  double _currentSpeedMps = 0.0;
   double _maxSpeedMps = 0.0;
   double _elevationGainMeters = 0.0;
   double? _lastAcceptedAltitude;
   DateTime? _lastAcceptedSampleTime;
+  DateTime? _lastSpeedUpdateWallTime;
   DateTime? _startedAt;
   final List<LatLng> _polylinePoints = [];
   final List<RoutePoint> _routePoints = [];
@@ -91,6 +93,9 @@ class RideMetricsTracker {
     final raw = (_distanceMeters / 1000.0) / hours;
     return double.parse(raw.toStringAsFixed(1));
   }
+
+  double get currentSpeedKmh =>
+      double.parse((_currentSpeedMps * 3.6).toStringAsFixed(1));
 
   double get maxSpeedKmh {
     final peakKmh = _maxSpeedMps * 3.6;
@@ -141,6 +146,23 @@ class RideMetricsTracker {
     }
   }
 
+  /// Synchronizes elapsed duration against wall-clock time so backgrounded rides
+  /// never lose time when periodic UI timers are throttled or paused.
+  void syncElapsedSeconds({DateTime? now}) {
+    if (!_isActive || _startedAt == null) return;
+    final current = now ?? DateTime.now();
+    final wallSeconds = math.max(0, current.difference(_startedAt!).inSeconds);
+    if (wallSeconds > _elapsedSeconds) {
+      _elapsedSeconds = wallSeconds;
+    }
+    if (now == null &&
+        _currentSpeedMps > 0 &&
+        _lastSpeedUpdateWallTime != null &&
+        current.difference(_lastSpeedUpdateWallTime!).inSeconds >= 25) {
+      _currentSpeedMps = 0.0;
+    }
+  }
+
   /// Processes a new GPS sample. Returns `true` if a new route point was appended.
   bool recordSample(LocationSample sample) {
     if (!_isActive) return false;
@@ -162,6 +184,12 @@ class RideMetricsTracker {
         ),
       );
       _lastAcceptedSampleTime = sample.timestamp;
+      if (sample.speedMps >= 0.3 && sample.speedMps <= maxInstantSpeedMps) {
+        _currentSpeedMps = sample.speedMps;
+        _lastSpeedUpdateWallTime = DateTime.now();
+      } else {
+        _currentSpeedMps = 0.0;
+      }
       _updateAltitude(sample.altitude, dtSeconds: null);
       return true;
     }
@@ -175,6 +203,12 @@ class RideMetricsTracker {
       if (_lastAcceptedAltitude == null && sample.altitude != 0.0) {
         _lastAcceptedAltitude = sample.altitude;
       }
+      if (sample.speedMps >= 0.3 && sample.speedMps <= maxInstantSpeedMps) {
+        _currentSpeedMps = sample.speedMps;
+        _lastSpeedUpdateWallTime = DateTime.now();
+      } else {
+        _currentSpeedMps = 0.0;
+      }
       return false;
     }
 
@@ -187,8 +221,16 @@ class RideMetricsTracker {
         final inferredSpeedMps = stepMeters / dtSeconds;
         if (inferredSpeedMps <= maxInstantSpeedMps) {
           _maxSpeedMps = math.max(_maxSpeedMps, inferredSpeedMps);
+          _currentSpeedMps = inferredSpeedMps;
+          _lastSpeedUpdateWallTime = DateTime.now();
         }
       }
+    }
+    if (sample.speedMps >= 0.3 && sample.speedMps <= maxInstantSpeedMps) {
+      _currentSpeedMps = sample.speedMps;
+      _lastSpeedUpdateWallTime = DateTime.now();
+    } else if (sample.speedMps > 0 && sample.speedMps < 0.3) {
+      _currentSpeedMps = 0.0;
     }
 
     _distanceMeters += stepMeters;
@@ -208,6 +250,8 @@ class RideMetricsTracker {
 
   /// Stops tracking and returns a snapshot of the recorded ride, then resets state.
   RideMetricsSummary stop({DateTime? endedAt}) {
+    final stopTime = endedAt ?? DateTime.now();
+    syncElapsedSeconds(now: stopTime);
     final summary = RideMetricsSummary(
       distanceMeters: _distanceMeters,
       elapsedSeconds: _elapsedSeconds,
@@ -217,7 +261,7 @@ class RideMetricsTracker {
       elevationGainM: elevationGainM,
       routePoints: List<RoutePoint>.from(_routePoints),
       startedAt: _startedAt,
-      endedAt: endedAt ?? DateTime.now(),
+      endedAt: stopTime,
     );
     _resetValues();
     return summary;
@@ -255,10 +299,12 @@ class RideMetricsTracker {
     _isActive = false;
     _elapsedSeconds = 0;
     _distanceMeters = 0.0;
+    _currentSpeedMps = 0.0;
     _maxSpeedMps = 0.0;
     _elevationGainMeters = 0.0;
     _lastAcceptedAltitude = null;
     _lastAcceptedSampleTime = null;
+    _lastSpeedUpdateWallTime = null;
     _startedAt = null;
     _polylinePoints.clear();
     _routePoints.clear();
