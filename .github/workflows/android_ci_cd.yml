@@ -74,6 +74,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       HAS_FIREBASE_CREDENTIALS: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
+      HAS_RELEASE_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' }}
     steps:
       - name: Checkout source code
         uses: actions/checkout@v4
@@ -94,6 +95,29 @@ jobs:
 
       - name: Install dependencies
         run: flutter pub get
+
+      - name: Configure Android release signing
+        if: env.HAS_RELEASE_KEYSTORE == 'true'
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > android/app/upload-keystore.jks
+          cat <<EOF > android/key.properties
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyPassword=$ANDROID_KEY_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          storeFile=upload-keystore.jks
+          EOF
+
+      - name: Warn if release keystore secrets are missing
+        if: env.HAS_RELEASE_KEYSTORE != 'true'
+        shell: bash
+        run: |
+          echo "::warning::Android release signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_PASSWORD, ANDROID_KEY_ALIAS) are not configured. APK will be signed with a random debug keystore and Google Sign-In will fail with ApiException 10."
 
       - name: Build Android APK (${{ needs.verify.outputs.flavor }})
         run: >
